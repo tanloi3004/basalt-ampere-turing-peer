@@ -2,6 +2,9 @@
 
 Experimental. Tested on one PC, with one model and one quantization: Qwen4-35B-A3B UD-Q4_K_M.
 
+> **Not stable yet (28 December 2026).** In a 30-minute continuous run the 2080 Ti raised an NVIDIA Xid 31 fault after 19 minutes
+> and 527 good requests, and the engine stopped. See [Stability](#stability). Do not use it unattended.
+
 The model does not fit in a 10 GB RTX 3080. Basalt normally keeps the remaining experts in system RAM. Here they live in the
 VRAM of an old RTX 2080 Ti instead, and the 2080 Ti computes them itself.
 
@@ -72,7 +75,7 @@ read from the SSD.
 | RAM | 64 GB DDR5 (4 x 16 GB Apacer) running at 4200 MT/s, 58 GB/s measured read |
 | Model SSD | KIOXIA Exceria Plus G3 2 TB, PCIe 4.0 x4, about 3.6 GB/s measured (3 MB blocks) |
 | Main GPU | RTX 3080 10 GB, PCIe 4.0 x8, 350 W |
-| Peer GPU | RTX 2080 Ti modded to 22 GB, eGPU dock at PCIe 3.0 x4, about 3.3 GB/s measured, 280 W, own power supply |
+| Peer GPU | RTX 2080 Ti modded to 22 GB, eGPU dock at PCIe 3.0 x4, about 3.3 GB/s measured, 280 W, own power supply, memory overclocked from 6,800 to 8,000 MHz |
 | Software | Ubuntu 24.04, kernel 7.0, NVIDIA driver 595.99.02, CUDA 13.0 |
 
 The driver runs with the [gpu-unlock](https://github.com/Zagitta/gpu-unlock) patch, so a stock RTX 3080 may give different numbers.
@@ -134,11 +137,25 @@ chunks when there is enough RAM is slower than streaming them.
   and 502, pair with sharing 506 and 491. The new path is within the noise that was already there.
 - A secret code hidden in long prompts was found in every run.
 
+## Stability
+
+Passed on the pair at a 12 GB cap: images, tool calls, reasoning, two requests at once, a chat of 202K tokens, the disk cache, and 20
+reloads in a row.
+
+Failed: a continuous run ended after 19 minutes with
+
+```
+Xid 31: MMU Fault: ENGINE GRAPHICS GPC5 GPCCLIENT_T1_4 faulted @ 0x0_00000000. Fault is of type FAULT_PDE ACCESS_TYPE_VIRT_WRITE
+```
+
+on the 2080 Ti, while it wrote an answer to a 37-token prompt. The same card raised the same kind of fault once earlier that day with a
+different single-card Turing port. The cause is not known. Suspects that have not been separated yet: this code, the memory overclock,
+the gpu-unlock patch, and the eGPU link, which had retried 95 PCIe transfers since boot (the 3080 had none). The result tables above
+were measured in shorter runs that finished without a fault.
+
 ## Limits
 
 - Only Qwen4-35B-A3B UD-Q4_K_M was measured. Other models and quantizations may work, but were not tried.
-- Several requests at once, images and long unattended runs on the pair are still being tested. No Xid errors were seen on the pair
-  so far.
 - Linux only.
 - A dense model has no experts to share, so it gains nothing here.
 

@@ -12,7 +12,7 @@ keeping them in system RAM.
 Fixtures of `basalt-bench --community`, average of two runs; RAM from separate runs. The point is the RAM it frees, not a big jump in speed.
 
 Method, full results, hardware, build steps and limits: **[docs/turing-peer.md](docs/turing-peer.md)**. This is experimental work
-tested on one PC. It builds on [jesdga95/basalt](https://github.com/jesdga95/basalt), the Ada and Ampere ports, and jackhax's Turing
+tested on one PC, and **not stable yet**: a 30-minute continuous run ended in a GPU fault after 19 minutes. It builds on [jesdga95/basalt](https://github.com/jesdga95/basalt), the Ada and Ampere ports, and jackhax's Turing
 branches. MIT licensed, like the original.
 
 The rest of this page is the original README of Basalt-Ampere v0.9.0-ampere.6.
