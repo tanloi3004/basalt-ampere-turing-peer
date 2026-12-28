@@ -64,19 +64,34 @@ static PeerShare::Dims share_dims(const core::ModelGeometry& g, int64_t Tp, int6
     return d;
 }
 
-// The longest routed-only chunk peer card `dev` takes for chunks of up to `chunk` tokens: an NVFP4 pack's share on a
-// card without FP4 tensor cores stops at kPeerNoFp4Rows, the main card's FP4 path being the faster past it.
-static int64_t peer_tokens(int64_t chunk, int dev) {
+// The rows of a routed-only chunk peer card `dev` computes, for chunks of up to `chunk` tokens. A chunk longer than
+// the cap still shares: the peer takes the experts that fit in these rows and the main card the rest. An NVFP4 pack's
+// share on a card without FP4 tensor cores stops at kPeerNoFp4Rows, the main card's FP4 path being the faster past it.
+static int64_t peer_rows(int64_t chunk, int dev) {
     int major = 0;
     const bool no_fp4 = fp4_pack() && cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
                         major < 10;
     return std::min<int64_t>({chunk, no_fp4 ? kPeerNoFp4Rows : kPeerSlowRows, Prefill::kStreamAllMinPeer - 1});
 }
 
+// The tokens a routed-only chunk hands the peer. A peer below sm_80 takes the whole chunk (capped where the
+// streamed walk takes over); its rows stay at peer_rows, so some experts remain on the main card. Any other peer
+// takes as many tokens as rows.
+static int64_t peer_tokens(int64_t chunk, int dev) {
+    int major = 0, minor = 0;
+    const bool have_cc = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+                         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess;
+    // a failed query is treated as sm_80+: tokens stay equal to rows
+    if (!have_cc) (void) cudaGetLastError();
+    if (have_cc && major * 10 + minor < 80)
+        return std::min<int64_t>(chunk, Prefill::kStreamAllMinPeer - 1);
+    return peer_rows(chunk, dev);
+}
+
 Prefill::PeerMemory Prefill::peer_memory(const core::ModelGeometry& g, int64_t chunk, int peer_dev) {
     if (!mmq_plan().any || chunk <= 0) return {};
     const int64_t Tp = peer_tokens(chunk, peer_dev);
-    const auto dims = share_dims(g, Tp, Tp, mmq_plan());
+    const auto dims = share_dims(g, Tp, peer_rows(chunk, peer_dev), mmq_plan());
     const uint64_t host = PeerShare::host_bytes(dims);
     const uint64_t mappings = core::pin_mapping_bytes(host);
     return {PeerShare::main_bytes(dims) + mappings, PeerShare::peer_bytes(dims) + mappings, host};
@@ -113,8 +128,10 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     auto pp = std::make_unique<PeerPrefill>();
     pp->peer = peer;
     pp->T_max = peer_tokens(m.T_max, peer->device());
-    pp->G = pp->T_max;   // one expert never has more rows than the chunk has tokens
-    pp->cap_rows = pp->T_max * K;
+    const int64_t rows = peer_rows(m.T_max, peer->device());
+    pp->partial = rows < pp->T_max;
+    pp->G = rows;   // one expert never has more rows than the chunk has tokens
+    pp->cap_rows = rows * K;   // a longer chunk shares the experts that fit; the rest stay on the main card
     int prim = 0;
     cudaGetDevice(&prim);
     pp->dev = peer->device();
@@ -131,8 +148,9 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
         err = "prefill peer: the peer's buffers do not fit (raise --peer-reserve-mib)";
         return false;
     }
-    basalt::log::info("basalt prefill", "peer GPU %d computes its experts' rows of each prompt chunk up to %lld tokens, with "
-                      "compact group buffers; %zu MiB left free on it", pp->dev, (long long) pp->T_max, fb >> 20);
+    basalt::log::info("basalt prefill", "peer GPU %d computes up to %lld of its experts' rows of each prompt chunk up to "
+                      "%lld tokens, with compact group buffers; %zu MiB left free on it",
+                      pp->dev, (long long) rows, (long long) pp->T_max, fb >> 20);
     m.pp = std::move(pp);
     return true;
 }
