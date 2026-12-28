@@ -1,0 +1,151 @@
+# RTX 20-series card as an expert peer for an RTX 30-series card
+
+Experimental. Tested on one PC, with one model and one quantization: Qwen4-35B-A3B UD-Q4_K_M.
+
+The model does not fit in a 10 GB RTX 3080. Basalt normally keeps the remaining experts in system RAM. Here they live in the
+VRAM of an old RTX 2080 Ti instead, and the 2080 Ti computes them itself.
+
+| | RTX 3080 (main) | RTX 2080 Ti (peer) |
+|---|---|---|
+| Holds | dense layers, K/V cache, drafter, the 32% most used experts | the other 68% of the experts |
+| Computes | everything except the peer's experts | its own experts, for the prompt and for decode |
+
+## Results
+
+The first table uses the fixtures of `basalt-bench --community` (66K context, int8 K/V, DFlash 2 on, one request at a time,
+350 W / 280 W), so it can be compared with the [community runs](community.md). It was run with this Q4_K_M pack, not the NVFP4 pack
+that most community runs use. Two runs each, except the last column (one run). The RAM caps are container limits.
+
+| tok/s | 3080 alone, 30 GB cap | 3080 + 2080 Ti, 12 GB cap | 3080 + 2080 Ti, 30 GB cap |
+|---|---|---|---|
+| Decode, structured | 304-306 | **343-352** | 358 |
+| Decode, conversation | 144-145 | **159-171** | 178 |
+| Decode, prose | 135-139 | **144-148** | 147 |
+| Prompt, 16K (wall) | **5,993-6,071** | 4,929-4,931 | 5,375 |
+| Prompt, 64K (wall) | **6,325-6,351** | 5,477-5,493 | 6,192 |
+
+About 93% of the drafts are accepted in the structured test and 60-67% in the other two, which is why it is so much faster.
+
+My own prompts, which gain more or less depending on how much of their work would otherwise fall to the CPU:
+
+| | 3080 alone, 30 GB cap, 40K context | 3080 + 2080 Ti, 12 GB cap, 256K context |
+|---|---|---|
+| System RAM taken | ~25 GB | ~8 GB |
+| Decode, Vietnamese chat | 112-114 tok/s | ~112 tok/s |
+| Decode, short code answer | 147-155 tok/s | ~235 tok/s |
+| Decode, table | 142-156 tok/s | ~174 tok/s |
+| Decode after a 32K prompt | 120-124 tok/s | 145-165 tok/s |
+| Prompt, 32K | 6,368-6,508 tok/s | 5,332-5,339 tok/s |
+
+Time to first token of the pair at a 12 GB cap, in seconds. "Before" is the same binary with `--exp peer_share=0`: the peer holds
+experts and computes them for decode only.
+
+| Prompt | Before | After | Runs |
+|---|---|---|---|
+| 4K | 4.45 | 1.15-1.17 | ABBA, 2 each |
+| 16K | 5.90-5.98 | 3.30-3.31 | ABBA, 2 each |
+| 32K | 10.05-10.14 | 6.03 | ABBA, 2 each |
+| 64K | 18.4-18.5 | 11.7 | ABBA, 2 each |
+| 120K | 39.7 | 22.1 | 1 each |
+| 240K | 115.9 | 48.0 | 1 each |
+
+Follow-up messages in a chat that is already cached:
+
+| New tokens typed | Before | After |
+|---|---|---|
+| 20 | 0.09-0.14 | 0.10-0.11 |
+| 100 | 1.93-2.12 | 0.17-0.27 |
+| 300 | 2.71-2.91 | 0.21-0.23 |
+| 1,000 | 3.44-3.64 | 0.40-0.41 |
+| 3,000 | 4.07-4.15 | 0.82-0.83 |
+
+RAM caps: 10 GB is close to 12 GB (32K prompt 6.15 s, one run). Before this work, 8 GB already broke down because experts had to be
+read from the SSD.
+
+## Test machine
+
+| Part | Detail |
+|---|---|
+| CPU | Intel Core i5-14600K, limited to 150 W, no AVX-512 |
+| RAM | 64 GB DDR5 (4 x 16 GB Apacer) running at 4200 MT/s, 58 GB/s measured read |
+| Model SSD | KIOXIA Exceria Plus G3 2 TB, PCIe 4.0 x4, about 3.6 GB/s measured (3 MB blocks) |
+| Main GPU | RTX 3080 10 GB, PCIe 4.0 x8, 350 W |
+| Peer GPU | RTX 2080 Ti modded to 22 GB, eGPU dock at PCIe 3.0 x4, about 3.3 GB/s measured, 280 W, own power supply |
+| Software | Ubuntu 24.04, kernel 7.0, NVIDIA driver 595.99.02, CUDA 13.0 |
+
+The driver runs with the [gpu-unlock](https://github.com/Zagitta/gpu-unlock) patch, so a stock RTX 3080 may give different numbers.
+RAM speed matters mostly for the 3080 alone. SSD speed matters for loading and for the first seconds of a new prompt, because the
+n-gram table is read from the drive in many small random reads.
+
+## Build and run
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86 \
+      -DPEER_TURING=ON -DBASALT_MODELS=qwen4exp
+cmake --build build
+
+# the pack: a GGUF plus the DFlash 2 drafter (about 40 GB written)
+python3 tools/convert/convert.py --gguf Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf --mmproj mmproj-BF16.gguf --compat-bf16 \
+      --name "Qwen4-35B-A3B UD-Q4_K_M" --out Qwen4-35B-A3B-UD-Q4_K_M.basalt
+python3 tools/convert/convert.py --drafter DFLASH2_FOLDER --into Qwen4-35B-A3B-UD-Q4_K_M.basalt --undo-dir undo
+
+# little system RAM: share prompt chunks of any size with the peer
+bin/basalt serve Qwen4-35B-A3B-UD-Q4_K_M.basalt --gpu 0,1 --gpu-mode peer --kv int8 --max-context 262144 \
+      --prefill 16384 --exp peer_smin=20000 --exp peer_head=4096
+```
+
+GPU 0 must be the 30-series card (`CUDA_DEVICE_ORDER=PCI_BUS_ID` helps). The 12 GB figure comes from running the engine in a
+container with `--memory 12g --memory-swap 12g`; it then keeps no RAM copy of the peer's experts by itself.
+
+With about 30 GB of RAM to spare, leave out the last line of flags. Long chunks are then faster from RAM, and sharing them makes a
+32K prompt slower (6.70 s instead of 5.40 s).
+
+| Switch | Default on a Turing peer | Effect |
+|---|---|---|
+| `--exp peer_share=0` | on | the peer computes no prompt experts |
+| `--exp peer_smin=N` | the engine's limit | chunks of N tokens or more are streamed to the main card instead of shared |
+| `--exp peer_head=N` | 0 | first chunk of N tokens, so the n-gram rows of the rest are read meanwhile |
+
+## How the prompt path was made faster
+
+Each step was measured before the next one was chosen.
+
+1. **Kernels for `sm_75`.** The prompt kernels from jackhax's branch run on the 2080 Ti. They are about 1.75 times slower than on the
+   3080, so compute was not the main limit. The cable was.
+2. **Sum on the peer.** The peer used to return one row per expert and token, about 209 MB per layer for a 4K chunk. It now adds the
+   weighted rows and returns one per token, about 41 MB. 4K went from 2.43 s to 1.61 s.
+3. **Smaller transfers.** Experts are read in place instead of copied, and sums return as BF16 instead of FP32.
+   16K went from 5.49 s to 4.42 s.
+4. **Overlap.** Receive, compute and return ran one after another. They now run at the same time on different token blocks.
+   32K went from 7.85 s to 6.47 s.
+5. **Batching.** Experts are ordered by row count and run in batches of up to 64, so less padding is computed.
+6. **Short first chunk.** The n-gram table reads of the remaining prompt start while the first chunk computes.
+
+What did not help: splitting into token blocks before step 4 made 16K slower (4.40 s to 5.60 s at eight blocks), and sharing long
+chunks when there is enough RAM is slower than streaming them.
+
+## Is the output still right?
+
+- `prefill_mmq_tiles_test`: the 2080 Ti matches the 3080 bit for bit, 1,461 of 1,461 rows.
+- `peer_share_parity` and `turing_mma_parity` pass on the 2080 Ti.
+- Against llama.cpp with the same GGUF, 597 positions of three 4K prompts, same top choice: 3080 alone 488, pair without sharing 496
+  and 502, pair with sharing 506 and 491. The new path is within the noise that was already there.
+- A secret code hidden in long prompts was found in every run.
+
+## Limits
+
+- Only Qwen4-35B-A3B UD-Q4_K_M was measured. Other models and quantizations may work, but were not tried.
+- Several requests at once, images and long unattended runs on the pair are still being tested. No Xid errors were seen on the pair
+  so far.
+- Linux only.
+- A dense model has no experts to share, so it gains nothing here.
+
+## Credits
+
+- [jesdga95/basalt](https://github.com/jesdga95/basalt) by Jesús Gulfo: the engine.
+- [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) and whiteh4cker-tr's Basalt-Ampere: the RTX 40 and RTX 30 ports.
+  The Basalt-Ampere repository could not be reached on 28 December 2026, so this repository starts from a copy of its
+  v0.9.0-ampere.6 source, without the release workflow.
+- jackhax: Turing peer support ([PR #4680](https://github.com/jesdga95/basalt/pull/4680)) and the first prompt sharing work
+  (branches `pr2-turing-prompt` and `pr3-peer-share-tuning` of [jackhax/basalt](https://github.com/jackhax/basalt)).
+- The changes from "the peer sums its expert rows" onward were written and measured with Claude Code on the machine above.

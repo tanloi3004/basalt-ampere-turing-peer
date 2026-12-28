@@ -1,3 +1,24 @@
+# Basalt-Ampere with an RTX 20-series expert peer
+
+Run Qwen4-35B-A3B on a 10 GB RTX 3080 with an old RTX 2080 Ti 22 GB holding and computing two thirds of the experts, instead of
+keeping them in system RAM.
+
+| Qwen4-35B-A3B UD-Q4_K_M, DFlash 2 on | RTX 3080 alone | 3080 + 2080 Ti |
+|---|---|---|
+| System RAM taken | ~25 GB | **~8 GB** |
+| Decode, structured / conversation / prose | 305 / 144 / 137 tok/s | **348 / 165 / 146 tok/s** |
+| Prompt, 16K / 64K | **6,030 / 6,340 tok/s** | 4,930 / 5,485 tok/s |
+
+Fixtures of `basalt-bench --community`, average of two runs; RAM from separate runs. The point is the RAM it frees, not a big jump in speed.
+
+Method, full results, hardware, build steps and limits: **[docs/turing-peer.md](docs/turing-peer.md)**. This is experimental work
+tested on one PC. It builds on [jesdga95/basalt](https://github.com/jesdga95/basalt), the Ada and Ampere ports, and jackhax's Turing
+branches. MIT licensed, like the original.
+
+The rest of this page is the original README of Basalt-Ampere v0.9.0-ampere.6.
+
+---
+
 # Basalt-Ampere (`sm_86`)
 
 **Basalt-Ampere** is the community NVIDIA Ampere (`sm_86` — RTX 3090, RTX 3080, RTX A6000, etc.) fork of [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada) (`v0.7.2-ada.6`), built on upstream [Basalt](https://github.com/jesdga95/basalt). It is a local 3-tier inference engine (VRAM, system RAM, and NVMe SSD) for large language models: **Qwen3.8-Flash-Next**, **DeepSeek-V4.1-Flash**, **Qwen3.8-27B**, **Qwen4-35B-A3B**, **Qwen3.6-35B-A3B**, **Hy4-flash**, **Inkling 2 Mini**, **ERNIE-5.5-Flash**, **Gemma 4**, **GLM-5.3-Flash**, and **Mistral 5 Nano** — all 11 model families build cleanly under `-DCMAKE_CUDA_ARCHITECTURES=86 -DBASALT_MODELS=all`. The built-in server speaks the OpenAI and Anthropic APIs.
