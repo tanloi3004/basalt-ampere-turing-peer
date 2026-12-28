@@ -2,8 +2,9 @@
 
 Experimental. Tested on one PC, with one model and one quantization: Qwen4-35B-A3B UD-Q4_K_M.
 
-> **Not stable yet (28 December 2026).** In a 30-minute continuous run the 2080 Ti raised an NVIDIA Xid 31 fault after 19 minutes
-> and 527 good requests, and the engine stopped. See [Stability](#stability). Do not use it unattended.
+> **My 2080 Ti is not stable (28 December 2026).** Two continuous runs ended in an NVIDIA Xid fault after 18-19 minutes. A separate
+> memory test without any Basalt code also caught this card reading wrong data, so the cause appears to be on this card's side. See
+> [Stability](#stability). Do not run the pair unattended until this is settled.
 
 The model does not fit in a 10 GB RTX 3080. Basalt normally keeps the remaining experts in system RAM. Here they live in the
 VRAM of an old RTX 2080 Ti instead, and the 2080 Ti computes them itself.
@@ -142,16 +143,23 @@ chunks when there is enough RAM is slower than streaming them.
 Passed on the pair at a 12 GB cap: images, tool calls, reasoning, two requests at once, a chat of 202K tokens, the disk cache, and 20
 reloads in a row.
 
-Failed: a continuous run ended after 19 minutes with
+Failed: two continuous runs, both with a Xid fault on the 2080 Ti in the kernel that computes experts during decode.
 
-```
-Xid 31: MMU Fault: ENGINE GRAPHICS GPC5 GPCCLIENT_T1_4 faulted @ 0x0_00000000. Fault is of type FAULT_PDE ACCESS_TYPE_VIRT_WRITE
-```
+| Run | Memory clock of the 2080 Ti | Fault after | Good requests before it |
+|---|---|---|---|
+| 1 | 8,000 MHz (overclocked) | 19 min | 527 |
+| 2 | 6,800 MHz (stock) | 18 min | 498 |
 
-on the 2080 Ti, while it wrote an answer to a 37-token prompt. The same card raised the same kind of fault once earlier that day with a
-different single-card Turing port. The cause is not known. Suspects that have not been separated yet: this code, the memory overclock,
-the gpu-unlock patch, and the eGPU link, which had retried 95 PCIe transfers since boot (the 3080 had none). The result tables above
-were measured in shorter runs that finished without a fault.
+A GPU core dump from run 2 showed 32-byte blocks of wrong data in a thread's local memory. A small CUDA test with no Basalt code, which
+only fills memory and reads it back under load, then caught the same card returning 8,056 wrong values in one pass after 388 seconds
+(one event so far). The wrong blocks were intact data that belong to another address. The RTX 3080 ran the same test at the same time
+for 9 minutes without an error.
+
+So the fault does not need this engine to happen. What is not separated yet: the card itself (modded to 22 GB), the gpu-unlock 3.0.0
+beta that only this card uses, its power supply, and the eGPU link, which had retried 97 PCIe transfers since boot (the 3080 had none).
+
+A card that reads wrong data can also give wrong output without crashing. The speed tables above are from runs that finished, but the
+checks of the output below should be repeated on a healthy card.
 
 ## Limits
 
