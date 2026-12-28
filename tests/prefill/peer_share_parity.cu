@@ -443,6 +443,49 @@ int main() {
             }
             std::printf("peer share reduced+zero_copy (active=%d, %.0f us): max abs %.3g, max rel %.3g\n",
                         (int) active, red_ms * 1e3, rmax_abs, rmax_rel);
+            // the same sum as BF16, and in token blocks that leave early: against the FP32 sum above
+            for (int v = 0; v < 4; ++v) {
+                const bool b16 = (v & 1) != 0;
+                const int nb = (v & 2) != 0 ? 3 : 1;
+                basalt::prefill::PeerShare::Reduce rv;
+                rv.w_main = dw; rv.w_count = (int64_t) T * K; rv.acc_dst = dacc; rv.bf16 = b16;
+                std::vector<std::vector<int32_t>> tk, pr;
+                tk.reserve(ex.size() * nb); pr.reserve(ex.size() * nb);
+                std::vector<basalt::prefill::PeerShare::Expert> ev;
+                for (int q = 0; q < nb; ++q) {
+                    const int t0 = T * q / nb, t1 = T * (q + 1) / nb;
+                    bool head = true;
+                    for (const auto& x : ex) {
+                        std::vector<int32_t> a, p;
+                        for (int i = 0; i < x.n; ++i)
+                            if (x.tok[i] >= t0 && x.tok[i] < t1) { a.push_back(x.tok[i]); p.push_back(x.pair[i]); }
+                        if (a.empty()) continue;
+                        tk.push_back(std::move(a)); pr.push_back(std::move(p));
+                        auto y = x;
+                        y.tok = tk.back().data(); y.pair = pr.back().data(); y.n = (int) tk.back().size(); y.group = head;
+                        head = false;
+                        ev.push_back(y);
+                    }
+                    if (q + 1 < nb) rv.blocks.push_back({ev.size(), t1});
+                }
+                cudaMemsetAsync(dacc, 0xff, (size_t) T * N * 4, st);
+                if (!share.run(Lz, dx, T, ev, ddst, st, err, &rv)) throw std::runtime_error(err);
+                if (!share.join(st, err)) throw std::runtime_error(err);
+                ck(cudaStreamSynchronize(st), "share reduced variants");
+                std::vector<float> g2((size_t) T * N);
+                cudaMemcpy(g2.data(), dacc, g2.size() * 4, cudaMemcpyDeviceToHost);
+                double worst = 0;
+                int64_t bad = 0;
+                for (size_t i = 0; i < g2.size(); ++i) {
+                    const double want = got_acc[i], d2 = std::fabs((double) g2[i] - want);
+                    if (!(d2 <= (b16 ? std::fabs(want) / 256.0 + 1e-6 : 1e-5 * std::fabs(want) + 1e-6))) ++bad;
+                    worst = std::max(worst, d2 / std::max(std::fabs(want), 1e-3));
+                }
+                std::printf("peer share sum, %s, %d token block(s), %zu pieces (active=%d): %lld values off, worst rel %.3g\n",
+                            b16 ? "BF16" : "FP32", nb, ev.size(), rv.active, (long long) bad, worst);
+                if (bad != 0 || !rv.active) throw std::runtime_error("peer share sum variants differ");
+            }
+            share.release_reduce();
             if (!active || rmax_rel > 1e-5) ++fail;
 
             // Duplicate token index within one expert must disable peer-side reduction and fall back cleanly.

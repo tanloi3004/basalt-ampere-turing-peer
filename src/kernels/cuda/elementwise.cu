@@ -328,6 +328,37 @@ void copy_from_mapped(float* dst, const float* src, int64_t n, void* stream) {
     check_launch("copy_from_mapped");
 }
 
+// FP32 to BF16, to nearest even, and back from mapped host memory
+__global__ void f32_to_bf16_kernel(uint16_t* __restrict__ dst, const float* __restrict__ src, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const uint32_t u = __float_as_uint(src[i]);
+    dst[i] = (u & 0x7fffffffu) > 0x7f800000u ? (uint16_t) 0x7fc0 : (uint16_t) ((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+}
+void f32_to_bf16(uint16_t* dst, const float* src, int64_t n, void* stream) {
+    if (n <= 0) return;
+    f32_to_bf16_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(dst, src, n);
+    check_launch("f32_to_bf16");
+}
+__global__ void bf16_from_mapped_kernel(float4* __restrict__ dst, const volatile uint2* src, int64_t n4) {
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (int64_t) gridDim.x * blockDim.x) {
+        const uint2 v = const_cast<const uint2*>(src)[i];
+        dst[i] = make_float4(__uint_as_float(v.x << 16), __uint_as_float(v.x & 0xffff0000u), __uint_as_float(v.y << 16),
+                             __uint_as_float(v.y & 0xffff0000u));
+    }
+}
+void bf16_from_mapped(float* dst, const uint16_t* src, int64_t n, void* stream) {
+    if (n <= 0) return;
+    if ((n & 3) != 0 || ((uintptr_t) dst & 15) != 0 || ((uintptr_t) src & 7) != 0) {
+        basalt::log::error("basalt", "bf16_from_mapped: n must be a multiple of 4 and the pointers aligned");
+        std::exit(1);
+    }
+    const int64_t n4 = n / 4;
+    bf16_from_mapped_kernel<<<(int) std::min<int64_t>((n4 + 255) / 256, 16), 256, 0, (cudaStream_t) stream>>>(
+        (float4*) dst, (const volatile uint2*) src, n4);
+    check_launch("bf16_from_mapped");
+}
+
 __device__ __forceinline__ void accum_weighted_row_stage(float4* __restrict__ acc, const float4* __restrict__ rows,
                                                          const int32_t* __restrict__ tok, const float* __restrict__ w,
                                                          const int32_t* __restrict__ pair, int64_t width4, int64_t r,

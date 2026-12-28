@@ -102,6 +102,9 @@ void signal_flag(uint32_t* flag, uint32_t value, void* stream);
 /// device memory with a kernel, so the handoff stays on the compute queue (a memcpy node is a copy-engine
 /// operation, which is submitted separately and costs a flush per node).
 void copy_from_mapped(float* dst, const float* src, int64_t n, void* stream);
+/// FP32 to BF16 (nearest even) on the card; and BF16 rows out of mapped host memory into FP32 (n a multiple of 4).
+void f32_to_bf16(uint16_t* dst, const float* src, int64_t n, void* stream);
+void bf16_from_mapped(float* dst, const uint16_t* src, int64_t n, void* stream);
 /// Copies `rows` contiguous rows of `cols` floats from `src` into strided `dst` (`dst + r * dst_ld`), where `dst` may
 /// be device memory or a mapped portable host pointer.  `cols` and `dst_ld` must be multiples of 4 and both pointers
 /// 16-byte aligned (float4 transfer).  Launched as a normal kernel node so it stays graph-safe.

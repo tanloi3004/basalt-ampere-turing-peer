@@ -97,6 +97,10 @@ public:
         int64_t w_count = 0;                      ///< floats in w_main (<= Dims::max_rows)
         float* acc_dst = nullptr;                 ///< main card: [n_tokens, n_embd] reduced sum destination
         bool active = false;                      ///< out: true when this run uses peer-side reduction
+        bool bf16 = false;                        ///< the sum crosses the links as BF16
+        /// The experts come in token blocks: entry (i, t) says that once experts [0, i) are computed, the sums of tokens
+        /// [0, t) are complete and leave while the next block computes. Empty: the sum leaves after the last expert.
+        std::vector<std::pair<size_t, int>> blocks;
     };
     /// Whether the second card currently has free headroom for a temporary [n_tokens, n_embd] FP32 reduction buffer.
     bool can_reduce(int n_tokens) const;
