@@ -7,7 +7,7 @@ keeping them in system RAM.
 |---|---|---|
 | System RAM taken | ~25 GB | **~8 GB** |
 | Decode, structured / conversation / prose | 305 / 144 / 137 tok/s | **348 / 165 / 146 tok/s** |
-| Prompt, 16K / 64K | **6,030 / 6,340 tok/s** | 4,930 / 5,485 tok/s |
+| Prompt, 16K / 64K | **6,110 / 6,380 tok/s** | 5,450 / 5,680 tok/s |
 
 Fixtures of `basalt-bench --community`, average of two runs; RAM from separate runs. The point is the RAM it frees, not a big jump in speed.
 

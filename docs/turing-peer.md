@@ -14,15 +14,17 @@ VRAM of an old RTX 2080 Ti instead, and the 2080 Ti computes them itself.
 
 The first table uses the fixtures of `basalt-bench --community` (66K context, int8 K/V, DFlash 2 on, one request at a time,
 350 W / 280 W), so it can be compared with the [community runs](community.md). It was run with this Q4_K_M pack, not the NVFP4 pack
-that most community runs use. Two runs each, except the last column (one run). The RAM caps are container limits.
+that most community runs use. Two runs each. The RAM caps are container limits. Prompt speed is the engine's own count, as in the
+community table; measured from outside, the 16K prompt runs at 5,993-6,071, 4,929-4,931 and 5,362-5,375 tok/s.
 
 | tok/s | 3080 alone, 30 GB cap | 3080 + 2080 Ti, 12 GB cap | 3080 + 2080 Ti, 30 GB cap |
 |---|---|---|---|
-| Decode, structured | 304-306 | **343-352** | 358 |
-| Decode, conversation | 144-145 | **159-171** | 178 |
-| Decode, prose | 135-139 | **144-148** | 147 |
-| Prompt, 16K (wall) | **5,993-6,071** | 4,929-4,931 | 5,375 |
-| Prompt, 64K (wall) | **6,325-6,351** | 5,477-5,493 | 6,192 |
+| Decode, all three together | 243-245 | **267-268** | 271-286 |
+| Decode, structured | 304-306 | **343-352** | 353-358 |
+| Decode, conversation | 144-145 | **159-171** | 177-178 |
+| Decode, prose | 135-139 | **144-148** | 144-147 |
+| Prompt, 16K | 6,072-6,153 | 5,448-5,453 | 6,260-6,277 |
+| Prompt, 64K | 6,364-6,391 | 5,672-5,688 | 6,417-6,422 |
 
 About 93% of the drafts are accepted in the structured test and 60-67% in the other two, which is why it is so much faster.
 
