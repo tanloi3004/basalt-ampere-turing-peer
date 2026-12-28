@@ -95,6 +95,7 @@ struct PeerShare::Impl {
     struct Sum {
         static constexpr int kBlocks = 64;
         int T = 0, tb = 0, k = 0;
+        int ge = 16;                            // the most experts of a launch
         size_t act_tok = 0;                     // bytes of a token's activations
         int64_t max_l = 0;                      // launches of a block
         void* act[2] = {};
@@ -862,6 +863,8 @@ bool PeerShare::open_sum(int max_tokens, int block_tokens, int k, std::string& e
     q->T = max_tokens;
     q->tb = std::min(block_tokens, max_tokens);
     q->k = k;
+    q->ge = std::max(1, (int) core::exp_flag("peer_ge", 16));
+    const int GE = q->ge;
     q->act_tok = mmq::q8_bytes(1, d.n_embd) - mmq::q8_bytes(0, d.n_embd);
     const size_t tb = (size_t) q->tb, R = tb * (size_t) k, T = (size_t) max_tokens;
     // a launch closes at its rows, at its experts, or where a block ends
@@ -882,8 +885,8 @@ bool PeerShare::open_sum(int max_tokens, int block_tokens, int k, std::string& e
             q->tok[s] = (int32_t*) dev(R * 4);
             q->slot[s] = (int32_t*) dev(R * 4);
             q->w[s] = (float*) dev(R * 4);
-            q->bounds[s] = (int32_t*) dev(L * (size_t) (d.launch_experts + 1) * 4);
-            q->ptrs[s] = (const void**) dev(L * 3 * mmq::kGatherGroupMax * sizeof(void*));
+            q->bounds[s] = (int32_t*) dev(L * (size_t) (GE + 1) * 4);
+            q->ptrs[s] = (const void**) dev(L * 3 * GE * sizeof(void*));
         }
         q->rows = (float*) dev(R * (size_t) d.n_embd * 4);
         for (int b = 0; ok && b < (int) nb; ++b)
@@ -903,8 +906,8 @@ bool PeerShare::open_sum(int max_tokens, int block_tokens, int k, std::string& e
         for (int s = 0; s < 2; ++s) {
             q->h_tok[s] = (int32_t*) pin(T * (size_t) k * 4);
             q->h_slot[s] = (int32_t*) pin(T * (size_t) k * 4);
-            q->h_bounds[s] = (int32_t*) pin(nb * L * (size_t) (d.launch_experts + 1) * 4);
-            q->h_ptrs[s] = (const void**) pin(nb * L * 3 * mmq::kGatherGroupMax * sizeof(void*));
+            q->h_bounds[s] = (int32_t*) pin(nb * L * (size_t) (GE + 1) * 4);
+            q->h_ptrs[s] = (const void**) pin(nb * L * 3 * GE * sizeof(void*));
         }
         for (int b = 0; ok && b < (int) nb; ++b) ok = cudaEventCreateWithFlags(&q->evq[b], cudaEventDisableTiming) == cudaSuccess;
     }
@@ -917,7 +920,7 @@ bool PeerShare::open_sum(int max_tokens, int block_tokens, int k, std::string& e
     return true;
 }
 
-bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std::vector<Expert>& experts, const float* w_main,
+bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std::vector<Expert>& experts_in, const float* w_main,
                         float* acc_dst, void* main_stream, std::string& err) {
     Impl& m = *m_;
     const Dims& d = m.d;
@@ -926,14 +929,19 @@ bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std:
         return false;
     }
     Impl::Sum& q = *m.sum;
+    // experts of like row counts share a launch, whose grid is as deep as its longest expert
+    std::vector<Expert> experts = experts_in;
+    if (core::exp_flag("peer_sort", 1) != 0)
+        std::stable_sort(experts.begin(), experts.end(), [](const Expert& a, const Expert& b) { return a.n > b.n; });
+    const int GE = q.ge;
     const int st = q.set, k = q.k, nb = (n_tokens + q.tb - 1) / q.tb;
     q.set ^= 1;
-    const size_t bstep = (size_t) q.max_l * (size_t) (d.launch_experts + 1), pstep = (size_t) q.max_l * 3 * mmq::kGatherGroupMax;
+    const size_t bstep = (size_t) q.max_l * (size_t) (GE + 1), pstep = (size_t) q.max_l * 3 * GE;
     struct Cut { int64_t r0, rows, max_rows; int n; };
     struct Block { int t0, tn; int64_t rows; std::vector<Cut> cuts; };
     std::vector<Block> blk((size_t) nb);
     std::vector<int> at(experts.size(), 0);   // each expert's first row of the block
-    const int group_max = std::min<int>(d.launch_experts, mmq::kGatherGroupMax);
+    const int group_max = GE;
     std::fill_n(q.h_slot[st], (size_t) n_tokens * (size_t) k, -1);
     for (int b = 0; b < nb; ++b) {
         Block& B = blk[(size_t) b];
@@ -960,12 +968,12 @@ bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std:
                     return false;
                 }
                 const size_t li = B.cuts.size();
-                if (c.n == 0) bounds[li * (size_t) (d.launch_experts + 1)] = 0;
+                if (c.n == 0) bounds[li * (size_t) (GE + 1)] = 0;
                 const uint8_t* bp = e.blob;
-                const void** lp = ptrs + li * 3 * mmq::kGatherGroupMax;
+                const void** lp = ptrs + li * 3 * GE;
                 lp[c.n] = bp;
-                lp[mmq::kGatherGroupMax + c.n] = bp + L.up_at;
-                lp[2 * mmq::kGatherGroupMax + c.n] = bp + L.down_off;
+                lp[GE + c.n] = bp + L.up_at;
+                lp[2 * GE + c.n] = bp + L.down_off;
                 int64_t took = 0;
                 for (; j < e.n && e.tok[j] < t1 && c.rows < d.launch_rows; ++j, ++took) {
                     if (e.tok[j] < B.t0 || e.pair[j] / k != e.tok[j] || B.rows >= (int64_t) B.tn * k) {
@@ -977,7 +985,7 @@ bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std:
                     ++c.rows;
                 }
                 c.max_rows = std::max(c.max_rows, took);
-                bounds[li * (size_t) (d.launch_experts + 1) + (size_t) ++c.n] = (int32_t) c.rows;
+                bounds[li * (size_t) (GE + 1) + (size_t) ++c.n] = (int32_t) c.rows;
             }
             at[i] = j;
         }
@@ -1016,6 +1024,7 @@ bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std:
         Impl& m = *w;
         Impl::Sum& q = *m.sum;
         const Dims& d = m.d;
+        const int GE = q.ge;
         const cudaStream_t si = m.s_stage, ps = m.s_prod, so = m.s_out, mr = m.s_rows;
         auto ck = [&](cudaError_t e) { m.note_err(e); };
         const bool two = L.up_type >= 0 && (L.up_type != L.gu_type || L.up_at != mmq::matrix_bytes(L.gu_type, d.n_ff, d.n_embd));
@@ -1029,8 +1038,8 @@ bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std:
             const size_t p0 = (size_t) B.t0 * (size_t) k, pn = (size_t) B.tn * (size_t) k;
             if (!B.cuts.empty()) {
                 ck(cudaMemcpyAsync(q.tok[s], q.h_tok[st] + p0, (size_t) B.rows * 4, cudaMemcpyHostToDevice, si));
-                ck(cudaMemcpyAsync(q.bounds[s], q.h_bounds[st] + (size_t) b * bstep, B.cuts.size() * (size_t) (d.launch_experts + 1) * 4, cudaMemcpyHostToDevice, si));
-                ck(cudaMemcpyAsync(q.ptrs[s], q.h_ptrs[st] + (size_t) b * pstep, B.cuts.size() * 3 * mmq::kGatherGroupMax * sizeof(void*), cudaMemcpyHostToDevice, si));
+                ck(cudaMemcpyAsync(q.bounds[s], q.h_bounds[st] + (size_t) b * bstep, B.cuts.size() * (size_t) (GE + 1) * 4, cudaMemcpyHostToDevice, si));
+                ck(cudaMemcpyAsync(q.ptrs[s], q.h_ptrs[st] + (size_t) b * pstep, B.cuts.size() * 3 * GE * sizeof(void*), cudaMemcpyHostToDevice, si));
             }
             ck(cudaMemcpyAsync(q.slot[s], q.h_slot[st] + p0, pn * 4, cudaMemcpyHostToDevice, si));
             ck(cudaMemcpyAsync(q.w[s], q.h_w + p0, pn * 4, cudaMemcpyHostToDevice, si));
@@ -1043,13 +1052,13 @@ bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std:
                 const auto& c = B.cuts[li];
                 mmq::gather_q8(q.act[s], B.tn, q.tok[s] + c.r0, m.xq, c.rows, d.n_embd, ps);
                 mmq::Product p;
-                p.w_ptrs = q.ptrs[s] + li * 3 * mmq::kGatherGroupMax;
+                p.w_ptrs = q.ptrs[s] + li * 3 * GE;
                 p.type = L.gu_type;
                 p.w_rows = two ? d.n_ff : 2 * d.n_ff;
                 p.w_cols = d.n_embd;
                 p.n = c.n;
                 p.xq = m.xq;
-                p.bounds = q.bounds[s] + li * (size_t) (d.launch_experts + 1);
+                p.bounds = q.bounds[s] + li * (size_t) (GE + 1);
                 p.ids = m.ident;
                 p.total_rows = c.rows;
                 p.max_rows = c.max_rows;
@@ -1057,7 +1066,7 @@ bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std:
                 p.ld_dst = 2 * d.n_ff;
                 m.ctx->run(p, ps);
                 if (two) {
-                    p.w_ptrs = q.ptrs[s] + (li * 3 + 1) * mmq::kGatherGroupMax;
+                    p.w_ptrs = q.ptrs[s] + (li * 3 + 1) * GE;
                     p.type = L.up_type;
                     p.dst = m.gu + d.n_ff;
                     m.ctx->run(p, ps);
@@ -1072,7 +1081,7 @@ bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std:
                 lv.n_tokens = B.tn;
                 L.act(m.gu, m.h, lv, ps);
                 mmq::quantize(m.h, nullptr, m.hq, L.d_type, d.n_ff, d.n_ff, c.rows, ps);
-                p.w_ptrs = q.ptrs[s] + (li * 3 + 2) * mmq::kGatherGroupMax;
+                p.w_ptrs = q.ptrs[s] + (li * 3 + 2) * GE;
                 p.type = L.d_type;
                 p.w_rows = d.n_embd;
                 p.w_cols = d.n_ff;

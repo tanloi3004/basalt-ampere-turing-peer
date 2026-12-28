@@ -131,7 +131,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     auto pp = std::make_unique<PeerPrefill>();
     pp->peer = peer;
     pp->T_max = peer_tokens(m.T_max, peer->device());
-    const int64_t rows = peer_rows(m.T_max, peer->device());
+    const int64_t rows = std::min<int64_t>(m.T_max, core::exp_flag("peer_g", 0) > 0 ? (int64_t) core::exp_flag("peer_g", 0) : peer_rows(m.T_max, peer->device()));
     pp->reduce = pp->T_max > rows && core::exp_flag("peer_reduce", 1) != 0;
     pp->partial = rows < pp->T_max && !pp->reduce;
     pp->G = rows;   // one expert never has more rows than the chunk has tokens
