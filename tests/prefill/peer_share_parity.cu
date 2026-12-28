@@ -420,8 +420,6 @@ int main() {
             ck(cudaStreamSynchronize(st), "share reduced");
             float red_ms = 0;
             cudaEventElapsedTime(&red_ms, a, b);
-            cudaEventDestroy(a);
-            cudaEventDestroy(b);
             share.release_reduce();
             std::vector<float> got_acc((size_t) T * N);
             cudaMemcpy(got_acc.data(), dacc, got_acc.size() * 4, cudaMemcpyDeviceToHost);
@@ -485,6 +483,65 @@ int main() {
                             b16 ? "BF16" : "FP32", nb, ev.size(), rv.active, (long long) bad, worst);
                 if (bad != 0 || !rv.active) throw std::runtime_error("peer share sum variants differ");
             }
+            // the overlapped form: every expert in the second card's memory, token blocks of several sizes, twice in a row
+            {
+                std::vector<uint8_t*> own(E, nullptr);
+                auto ez = ex;
+                {
+                    const basalt::core::OnDevice od(1);
+                    for (int e = 0; e < E; ++e) {
+                        ck(cudaMalloc(&own[(size_t) e], g.stride), "own blob");
+                        cudaMemcpy(own[(size_t) e], blobs[(size_t) e].data(), g.bytes, cudaMemcpyHostToDevice);
+                        ez[(size_t) e].blob = own[(size_t) e];
+                        ez[(size_t) e].on_peer = true;
+                    }
+                }
+                for (const int tb : {T, T / 2 + 7, 301}) {
+                    basalt::prefill::PeerShare sh2;
+                    if (!sh2.open(0, 1, d, err) || !sh2.open_sum(T, tb, K, err)) throw std::runtime_error(err);
+                    for (int rep = 0; rep < 2; ++rep) {
+                        cudaMemsetAsync(dacc, 0xff, (size_t) T * N * 4, st);
+                        cudaEventRecord(a, st);
+                        if (!sh2.run_sum(Lz, dx, T, ez, dw, dacc, st, err) || !sh2.join(st, err)) throw std::runtime_error(err);
+                        cudaEventRecord(b, st);
+                        ck(cudaStreamSynchronize(st), "run_sum");
+                        float ms = 0;
+                        cudaEventElapsedTime(&ms, a, b);
+                        std::vector<float> g2((size_t) T * N);
+                        cudaMemcpy(g2.data(), dacc, g2.size() * 4, cudaMemcpyDeviceToHost);
+                        double worst = 0;
+                        int64_t bad = 0;
+                        for (size_t i = 0; i < g2.size(); ++i) {
+                            const double want = got_acc[i], d2 = std::fabs((double) g2[i] - want);
+                            if (!(d2 <= std::fabs(want) / 256.0 + 1e-6)) ++bad;
+                            worst = std::max(worst, d2 / std::max(std::fabs(want), 1e-3));
+                        }
+                        std::printf("peer share run_sum, blocks of %d tokens, pass %d: %lld values off, worst rel %.3g, %.2f ms\n", tb,
+                                    rep + 1, (long long) bad, worst, ms);
+                        // by token: the worst difference against the token's own largest value
+                        int nt = 0;
+                        double wr = 0;
+                        for (int t = 0; t < T; ++t) {
+                            double nm = 0, df = 0;
+                            for (int c = 0; c < N; ++c) {
+                                const size_t i = (size_t) t * N + c;
+                                nm = std::max(nm, std::fabs((double) got_acc[i]));
+                                df = std::max(df, std::fabs((double) g2[i] - got_acc[i]) - std::fabs((double) got_acc[i]) / 256.0);
+                            }
+                            wr = std::max(wr, df / std::max(nm, 1e-30));
+                            if (df > 1e-6) {
+                                if (nt++ < 4) std::printf("  token %d: largest value %.4g, off by %.3g beyond the rounding\n", t, nm, df);
+                            }
+                        }
+                        std::printf("  %d tokens touched, worst %.3g of a token's largest value\n", nt, wr);
+                        if (wr > 1.2e-3) throw std::runtime_error("run_sum differs");   // the products' own spread between two cuts (above)
+                    }
+                }
+                const basalt::core::OnDevice od(1);
+                for (uint8_t* p : own) cudaFree(p);
+            }
+            cudaEventDestroy(a);
+            cudaEventDestroy(b);
             share.release_reduce();
             if (!active || rmax_rel > 1e-5) ++fail;
 

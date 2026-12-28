@@ -91,6 +91,27 @@ struct PeerShare::Impl {
     int set = 0;
     uint64_t launch = 0, group = 0;
     cudaError_t err = cudaSuccess;          // the worker's last error, read after `drain`
+    // run_sum: a chunk in token blocks. Two activation and two result buffers on the second card, one block of rows.
+    struct Sum {
+        static constexpr int kBlocks = 64;
+        int T = 0, tb = 0, k = 0;
+        size_t act_tok = 0;                     // bytes of a token's activations
+        int64_t max_l = 0;                      // launches of a block
+        void* act[2] = {};
+        uint16_t* out16[2] = {};
+        float* rows = nullptr;
+        int32_t *tok[2] = {}, *slot[2] = {}, *bounds[2] = {};
+        const void** ptrs[2] = {};
+        float* w[2] = {};
+        uint8_t* h_act = nullptr;               // pinned, whole chunk
+        float* h_w = nullptr;
+        uint16_t* h_out = nullptr;
+        int32_t *h_tok[2] = {}, *h_slot[2] = {}, *h_bounds[2] = {};
+        const void** h_ptrs[2] = {};
+        int set = 0;
+        cudaEvent_t evq[kBlocks] = {}, evi[kBlocks] = {}, evd[kBlocks] = {}, evo[kBlocks] = {};
+    };
+    std::unique_ptr<Sum> sum;
     // groups of the next run staged by `prepare`: how many, the first one's number, its blobs
     int prepared = 0;
     uint64_t prepared_at = 0;
@@ -292,6 +313,10 @@ struct PeerShare::Impl {
             for (cudaStream_t s : {s_main, s_rows})
                 if (s) cudaStreamSynchronize(s);
         }
+        if (sum)
+            for (int b = 0; b < Sum::kBlocks; ++b)
+                for (cudaEvent_t e : {sum->evq[b], sum->evi[b], sum->evd[b], sum->evo[b]})
+                    if (e) cudaEventDestroy(e);
         if (peer >= 0) {
             const core::OnDevice od(peer);
             for (cudaStream_t s : {s_stage, s_prod, s_out})
@@ -820,6 +845,264 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
                 pn = 0;
             }
         }
+    });
+    return true;
+}
+
+bool PeerShare::has_sum() const { return m_ && m_->sum != nullptr; }
+
+bool PeerShare::open_sum(int max_tokens, int block_tokens, int k, std::string& err) {
+    Impl& m = *m_;
+    const Dims& d = m.d;
+    if (max_tokens <= 0 || block_tokens <= 0 || k <= 0 || (max_tokens + block_tokens - 1) / block_tokens > Impl::Sum::kBlocks) {
+        err = "peer share: token blocks out of range";
+        return false;
+    }
+    auto q = std::make_unique<Impl::Sum>();
+    q->T = max_tokens;
+    q->tb = std::min(block_tokens, max_tokens);
+    q->k = k;
+    q->act_tok = mmq::q8_bytes(1, d.n_embd) - mmq::q8_bytes(0, d.n_embd);
+    const size_t tb = (size_t) q->tb, R = tb * (size_t) k, T = (size_t) max_tokens;
+    // a launch closes at its rows, at its experts, or where a block ends
+    q->max_l = (int64_t) R / std::max<int64_t>(1, d.launch_rows) + d.n_expert / 1 + 2;
+    const size_t nb = (T + tb - 1) / tb, L = (size_t) q->max_l;
+    bool ok = true;
+    {
+        const core::OnDevice od(m.peer);
+        auto dev = [&](size_t b) -> void* {
+            void* p = nullptr;
+            if (!ok || cudaMalloc(&p, b) != cudaSuccess) { ok = false; return nullptr; }
+            m.dev_peer.push_back(p);
+            return p;
+        };
+        for (int s = 0; s < 2; ++s) {
+            q->act[s] = dev(mmq::q8_bytes((int64_t) tb, d.n_embd));
+            q->out16[s] = (uint16_t*) dev(tb * (size_t) d.n_embd * 2);
+            q->tok[s] = (int32_t*) dev(R * 4);
+            q->slot[s] = (int32_t*) dev(R * 4);
+            q->w[s] = (float*) dev(R * 4);
+            q->bounds[s] = (int32_t*) dev(L * (size_t) (d.launch_experts + 1) * 4);
+            q->ptrs[s] = (const void**) dev(L * 3 * mmq::kGatherGroupMax * sizeof(void*));
+        }
+        q->rows = (float*) dev(R * (size_t) d.n_embd * 4);
+        for (int b = 0; ok && b < (int) nb; ++b)
+            for (cudaEvent_t* e : {&q->evi[b], &q->evd[b], &q->evo[b]}) ok = ok && cudaEventCreateWithFlags(e, cudaEventDisableTiming) == cudaSuccess;
+    }
+    {
+        const core::OnDevice od(m.main);
+        auto pin = [&](size_t b) -> void* {
+            void* p = nullptr;
+            if (!ok || cudaHostAlloc(&p, b, cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) { ok = false; return nullptr; }
+            m.host.push_back(p);
+            return p;
+        };
+        q->h_act = (uint8_t*) pin(q->act_tok * T);
+        q->h_w = (float*) pin(T * (size_t) k * 4);
+        q->h_out = (uint16_t*) pin(T * (size_t) d.n_embd * 2);
+        for (int s = 0; s < 2; ++s) {
+            q->h_tok[s] = (int32_t*) pin(T * (size_t) k * 4);
+            q->h_slot[s] = (int32_t*) pin(T * (size_t) k * 4);
+            q->h_bounds[s] = (int32_t*) pin(nb * L * (size_t) (d.launch_experts + 1) * 4);
+            q->h_ptrs[s] = (const void**) pin(nb * L * 3 * mmq::kGatherGroupMax * sizeof(void*));
+        }
+        for (int b = 0; ok && b < (int) nb; ++b) ok = cudaEventCreateWithFlags(&q->evq[b], cudaEventDisableTiming) == cudaSuccess;
+    }
+    m.sum = std::move(q);   // the destructor frees what was taken
+    if (!ok) {
+        (void) cudaGetLastError();
+        err = "out of memory for the second card's token blocks";
+        return false;
+    }
+    return true;
+}
+
+bool PeerShare::run_sum(const Layer& L, const float* x, int n_tokens, const std::vector<Expert>& experts, const float* w_main,
+                        float* acc_dst, void* main_stream, std::string& err) {
+    Impl& m = *m_;
+    const Dims& d = m.d;
+    if (!m.sum || n_tokens <= 0 || n_tokens > m.sum->T || !L.zero_copy || L.stage || !L.act) {
+        err = "peer share: run_sum needs its buffers and experts read in place";
+        return false;
+    }
+    Impl::Sum& q = *m.sum;
+    const int st = q.set, k = q.k, nb = (n_tokens + q.tb - 1) / q.tb;
+    q.set ^= 1;
+    const size_t bstep = (size_t) q.max_l * (size_t) (d.launch_experts + 1), pstep = (size_t) q.max_l * 3 * mmq::kGatherGroupMax;
+    struct Cut { int64_t r0, rows, max_rows; int n; };
+    struct Block { int t0, tn; int64_t rows; std::vector<Cut> cuts; };
+    std::vector<Block> blk((size_t) nb);
+    std::vector<int> at(experts.size(), 0);   // each expert's first row of the block
+    const int group_max = std::min<int>(d.launch_experts, mmq::kGatherGroupMax);
+    std::fill_n(q.h_slot[st], (size_t) n_tokens * (size_t) k, -1);
+    for (int b = 0; b < nb; ++b) {
+        Block& B = blk[(size_t) b];
+        B.t0 = (int) ((int64_t) n_tokens * b / nb);
+        const int t1 = (int) ((int64_t) n_tokens * (b + 1) / nb);
+        B.tn = t1 - B.t0;
+        B.rows = 0;
+        int32_t* tok = q.h_tok[st] + (size_t) B.t0 * (size_t) k;
+        int32_t* slot = q.h_slot[st];
+        int32_t* bounds = q.h_bounds[st] + (size_t) b * bstep;
+        const void** ptrs = q.h_ptrs[st] + (size_t) b * pstep;
+        Cut c{0, 0, 0, 0};
+        auto close = [&] {
+            if (c.n > 0) B.cuts.push_back(c);
+            c = Cut{B.rows, 0, 0, 0};
+        };
+        for (size_t i = 0; i < experts.size(); ++i) {
+            const Expert& e = experts[i];
+            int j = at[i];
+            while (j < e.n && e.tok[j] < t1) {
+                if (c.n == group_max || c.rows >= d.launch_rows) close();
+                if ((int64_t) B.cuts.size() >= q.max_l) {
+                    err = "peer share: too many launches in a token block";
+                    return false;
+                }
+                const size_t li = B.cuts.size();
+                if (c.n == 0) bounds[li * (size_t) (d.launch_experts + 1)] = 0;
+                const uint8_t* bp = e.blob;
+                const void** lp = ptrs + li * 3 * mmq::kGatherGroupMax;
+                lp[c.n] = bp;
+                lp[mmq::kGatherGroupMax + c.n] = bp + L.up_at;
+                lp[2 * mmq::kGatherGroupMax + c.n] = bp + L.down_off;
+                int64_t took = 0;
+                for (; j < e.n && e.tok[j] < t1 && c.rows < d.launch_rows; ++j, ++took) {
+                    if (e.tok[j] < B.t0 || e.pair[j] / k != e.tok[j] || B.rows >= (int64_t) B.tn * k) {
+                        err = "peer share: an expert's rows are not in token order";
+                        return false;
+                    }
+                    slot[e.pair[j]] = (int32_t) B.rows;
+                    tok[B.rows++] = e.tok[j] - B.t0;
+                    ++c.rows;
+                }
+                c.max_rows = std::max(c.max_rows, took);
+                bounds[li * (size_t) (d.launch_experts + 1) + (size_t) ++c.n] = (int32_t) c.rows;
+            }
+            at[i] = j;
+        }
+        close();
+    }
+    {   // the activations, a token block at a time, and the routing weights into pinned memory
+        const core::OnDevice od(m.main);
+        cudaError_t me = cudaSuccess;
+        auto take = [&](cudaError_t e) { if (e != cudaSuccess && me == cudaSuccess) me = e; };
+        take(cudaEventRecord(m.ev_x, (cudaStream_t) main_stream));
+        take(cudaStreamWaitEvent(m.s_main, m.ev_x, 0));
+        take(cudaStreamWaitEvent(m.s_rows, m.ev_x, 0));
+        take(cudaMemcpyAsync(q.h_w, w_main, (size_t) n_tokens * (size_t) k * 4, cudaMemcpyDeviceToHost, m.s_main));
+        const size_t kb = (size_t) mmq::q8_blocks(d.n_embd), bb = q.act_tok / kb;
+        for (int b = 0; b < nb; ++b) {
+            const Block& B = blk[(size_t) b];
+            uint8_t* to = q.h_act + (size_t) B.t0 * q.act_tok;
+            for (int64_t r0 = 0; r0 < B.tn; r0 += kQuantRows) {
+                const int64_t nr = std::min<int64_t>(kQuantRows, B.tn - r0);
+                mmq::quantize(x + (size_t) (B.t0 + r0) * (size_t) d.n_embd, nullptr, m.dxq, L.gu_type, d.n_embd, d.n_embd, nr, m.s_main);
+                take(cudaGetLastError());
+                take(cudaMemcpy2DAsync(to + (size_t) r0 * bb, (size_t) B.tn * bb, m.dxq, (size_t) nr * bb, (size_t) nr * bb, kb,
+                                       cudaMemcpyDeviceToHost, m.s_main));
+            }
+            take(cudaEventRecord(q.evq[b], m.s_main));
+        }
+        const cudaError_t e = cudaStreamQuery(m.s_main);
+        if (e != cudaSuccess && e != cudaErrorNotReady) take(e);
+        if (me != cudaSuccess) {
+            err = std::string("peer share: ") + cudaGetErrorString(me);
+            return false;
+        }
+    }
+    Impl* w = &m;
+    m.post([w, L, st, k, nb, bstep, pstep, acc_dst, blk = std::move(blk)] {
+        Impl& m = *w;
+        Impl::Sum& q = *m.sum;
+        const Dims& d = m.d;
+        const cudaStream_t si = m.s_stage, ps = m.s_prod, so = m.s_out, mr = m.s_rows;
+        auto ck = [&](cudaError_t e) { m.note_err(e); };
+        const bool two = L.up_type >= 0 && (L.up_type != L.gu_type || L.up_at != mmq::matrix_bytes(L.gu_type, d.n_ff, d.n_embd));
+        for (int b = 0; b < nb; ++b) {
+            const Block& B = blk[(size_t) b];
+            const int s = b & 1;
+            const core::OnDevice od(m.peer);
+            // in: once the block two before is computed
+            if (b >= 2) ck(cudaStreamWaitEvent(si, q.evd[b - 2], 0));
+            ck(cudaStreamWaitEvent(si, q.evq[b], 0));   // behind the last layer too: its rows are in before this one starts
+            const size_t p0 = (size_t) B.t0 * (size_t) k, pn = (size_t) B.tn * (size_t) k;
+            if (!B.cuts.empty()) {
+                ck(cudaMemcpyAsync(q.tok[s], q.h_tok[st] + p0, (size_t) B.rows * 4, cudaMemcpyHostToDevice, si));
+                ck(cudaMemcpyAsync(q.bounds[s], q.h_bounds[st] + (size_t) b * bstep, B.cuts.size() * (size_t) (d.launch_experts + 1) * 4, cudaMemcpyHostToDevice, si));
+                ck(cudaMemcpyAsync(q.ptrs[s], q.h_ptrs[st] + (size_t) b * pstep, B.cuts.size() * 3 * mmq::kGatherGroupMax * sizeof(void*), cudaMemcpyHostToDevice, si));
+            }
+            ck(cudaMemcpyAsync(q.slot[s], q.h_slot[st] + p0, pn * 4, cudaMemcpyHostToDevice, si));
+            ck(cudaMemcpyAsync(q.w[s], q.h_w + p0, pn * 4, cudaMemcpyHostToDevice, si));
+            ck(cudaMemcpyAsync(q.act[s], q.h_act + (size_t) B.t0 * q.act_tok, (size_t) B.tn * q.act_tok, cudaMemcpyHostToDevice, si));
+            ck(cudaEventRecord(q.evi[b], si));
+            m.flush_stream(si);
+            // the products, their rows into the block's table
+            ck(cudaStreamWaitEvent(ps, q.evi[b], 0));
+            for (size_t li = 0; li < B.cuts.size(); ++li) {
+                const auto& c = B.cuts[li];
+                mmq::gather_q8(q.act[s], B.tn, q.tok[s] + c.r0, m.xq, c.rows, d.n_embd, ps);
+                mmq::Product p;
+                p.w_ptrs = q.ptrs[s] + li * 3 * mmq::kGatherGroupMax;
+                p.type = L.gu_type;
+                p.w_rows = two ? d.n_ff : 2 * d.n_ff;
+                p.w_cols = d.n_embd;
+                p.n = c.n;
+                p.xq = m.xq;
+                p.bounds = q.bounds[s] + li * (size_t) (d.launch_experts + 1);
+                p.ids = m.ident;
+                p.total_rows = c.rows;
+                p.max_rows = c.max_rows;
+                p.dst = m.gu;
+                p.ld_dst = 2 * d.n_ff;
+                m.ctx->run(p, ps);
+                if (two) {
+                    p.w_ptrs = q.ptrs[s] + (li * 3 + 1) * mmq::kGatherGroupMax;
+                    p.type = L.up_type;
+                    p.dst = m.gu + d.n_ff;
+                    m.ctx->run(p, ps);
+                }
+                Launch lv;
+                lv.n = c.n;
+                lv.tok = q.tok[s] + c.r0;
+                lv.bounds = p.bounds;
+                lv.rows = c.rows;
+                lv.max_rows = c.max_rows;
+                lv.act = q.act[s];
+                lv.n_tokens = B.tn;
+                L.act(m.gu, m.h, lv, ps);
+                mmq::quantize(m.h, nullptr, m.hq, L.d_type, d.n_ff, d.n_ff, c.rows, ps);
+                p.w_ptrs = q.ptrs[s] + (li * 3 + 2) * mmq::kGatherGroupMax;
+                p.type = L.d_type;
+                p.w_rows = d.n_embd;
+                p.w_cols = d.n_ff;
+                p.xq = m.hq;
+                p.dst = q.rows + (size_t) c.r0 * (size_t) d.n_embd;
+                p.ld_dst = d.n_embd;
+                m.ctx->run(p, ps);
+                if ((li & 3) == 3) m.flush_stream(ps);
+            }
+            if (b >= 2) ck(cudaStreamWaitEvent(ps, q.evo[b - 2], 0));
+            kernels::sum_rows_bf16(q.out16[s], q.rows, q.slot[s], q.w[s], B.tn, d.n_embd, k, ps);
+            ck(cudaGetLastError());
+            ck(cudaEventRecord(q.evd[b], ps));
+            m.flush_stream(ps);
+            // out
+            const size_t f0 = (size_t) B.t0 * (size_t) d.n_embd, nf = (size_t) B.tn * (size_t) d.n_embd;
+            ck(cudaStreamWaitEvent(so, q.evd[b], 0));
+            ck(cudaMemcpyAsync(q.h_out + f0, q.out16[s], nf * 2, cudaMemcpyDeviceToHost, so));
+            ck(cudaEventRecord(q.evo[b], so));
+            m.flush_stream(so);
+            const core::OnDevice om(m.main);
+            ck(cudaStreamWaitEvent(mr, q.evo[b], 0));
+            kernels::bf16_from_mapped(acc_dst + f0, q.h_out + f0, (int64_t) nf, mr);
+            ck(cudaGetLastError());
+            m.flush_stream(mr);
+        }
+        const core::OnDevice od(m.main);
+        ck(cudaEventRecord(m.ev_end, mr));
+        m.flush_stream(mr);
+        ck(cudaGetLastError());
     });
     return true;
 }

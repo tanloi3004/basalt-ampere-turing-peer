@@ -98,6 +98,25 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
     red.w_main = m.w;
     red.w_count = T * K;
     red.acc_dst = dst;
+    if (zero && P.share->has_sum()) {   // in token blocks: each block arrives, computes and leaves beside its neighbours
+        std::vector<PeerShare::Expert> whole;
+        for (const int32_t e : order_peer) {
+            PeerShare::Expert x;
+            x.blob = P.peer->slot_ptr(l, e);
+            x.on_peer = true;
+            x.tok = src_h + m.off[(size_t) e];
+            x.pair = pair_h.data() + m.off[(size_t) e];
+            x.n = (int) m.cnt[(size_t) e];
+            whole.push_back(x);
+        }
+        if (rows_peer >= T) {   // the sum lies in the block the rows would have had
+            if (!P.share->run_sum(L, m.mixed32(T, m.cs), (int) T, whole, m.w, dst, m.cs, err)) return false;
+            experts.peer_acc = dst;
+            experts.peer_lo = (int32_t) rows_local;
+            experts.peer_hi = (int32_t) (rows_local + rows_peer);
+            return true;
+        }
+    }
     const bool want = P.reduce;
     if (!P.share->run(L, m.mixed32(T, m.cs), (int) T, ex, dst, m.cs, err, want ? &red : nullptr)) return false;
     if (red.active) {

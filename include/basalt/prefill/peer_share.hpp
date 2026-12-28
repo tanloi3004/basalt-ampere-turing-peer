@@ -102,6 +102,16 @@ public:
         /// [0, t) are complete and leave while the next block computes. Empty: the sum leaves after the last expert.
         std::vector<std::pair<size_t, int>> blocks;
     };
+    /// The streaming form of `run` with a reduction, for experts all in the second card's slots and read in place
+    /// (`Layer::zero_copy`, no `stage`): the chunk goes through in blocks of tokens, and a block's activations arrive, the
+    /// block before computes and the one before that leaves at the same time. One kernel sums a block's weighted rows; the
+    /// sum crosses as BF16. `open_sum` takes the buffers for chunks of max_tokens tokens of `k` picks, in blocks of at most
+    /// `block_tokens`. `run_sum`: the experts' rows in token order, `pair` = token * k + pick; w_main [n_tokens][k];
+    /// acc_dst [n_tokens][n_embd] on the main card. Then `join`.
+    bool open_sum(int max_tokens, int block_tokens, int k, std::string& err);
+    bool has_sum() const;
+    bool run_sum(const Layer& L, const float* x, int n_tokens, const std::vector<Expert>& experts, const float* w_main,
+                 float* acc_dst, void* main_stream, std::string& err);
     /// Whether the second card currently has free headroom for a temporary [n_tokens, n_embd] FP32 reduction buffer.
     bool can_reduce(int n_tokens) const;
     /// Maximum experts `prepare` can stage ahead across all staging buffers (`stage_bufs * launch_experts`).

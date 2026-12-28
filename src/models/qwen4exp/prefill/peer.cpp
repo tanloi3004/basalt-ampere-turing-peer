@@ -142,6 +142,12 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     pp->share = std::make_unique<PeerShare>();
     std::string e2;
     const bool ok = pp->share->open(prim, pp->dev, share_dims(*m.g, pp->T_max, pp->G, mmq_plan()), e2);
+    // --exp peer_tb=N: a chunk's token blocks (0: the chunk whole)
+    const int64_t block = (int64_t) core::exp_flag("peer_tb", 4096);
+    if (ok && pp->reduce && block > 0 && !pp->share->open_sum((int) pp->T_max, (int) block, (int) K, e2)) {
+        err = "prefill peer: " + e2;
+        return false;
+    }
     size_t fb = 0, tb = 0;
     {
         const core::OnDevice od(pp->dev);

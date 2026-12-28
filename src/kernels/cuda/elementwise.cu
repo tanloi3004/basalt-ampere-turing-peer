@@ -340,6 +340,25 @@ void f32_to_bf16(uint16_t* dst, const float* src, int64_t n, void* stream) {
     f32_to_bf16_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(dst, src, n);
     check_launch("f32_to_bf16");
 }
+__global__ void sum_rows_bf16_kernel(uint16_t* __restrict__ out, const float* __restrict__ rows, const int32_t* __restrict__ slot,
+                                     const float* __restrict__ w, int64_t width, int k) {
+    const int64_t t = blockIdx.y, d = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (d >= width) return;
+    float s = 0.0f;
+    for (int j = 0; j < k; ++j) {
+        const int32_t q = slot[t * k + j];
+        if (q >= 0) s = fmaf(w[t * k + j], rows[(int64_t) q * width + d], s);
+    }
+    const uint32_t u = __float_as_uint(s);
+    out[t * width + d] = (u & 0x7fffffffu) > 0x7f800000u ? (uint16_t) 0x7fc0 : (uint16_t) ((u + 0x7fffu + ((u >> 16) & 1u)) >> 16);
+}
+void sum_rows_bf16(uint16_t* out, const float* rows, const int32_t* slot, const float* w, int64_t tokens, int64_t width, int k,
+                   void* stream) {
+    if (tokens <= 0) return;
+    sum_rows_bf16_kernel<<<dim3((unsigned) ((width + 255) / 256), (unsigned) tokens), 256, 0, (cudaStream_t) stream>>>(
+        out, rows, slot, w, width, k);
+    check_launch("sum_rows_bf16");
+}
 __global__ void bf16_from_mapped_kernel(float4* __restrict__ dst, const volatile uint2* src, int64_t n4) {
     for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (int64_t) gridDim.x * blockDim.x) {
         const uint2 v = const_cast<const uint2*>(src)[i];
