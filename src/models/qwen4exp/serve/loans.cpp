@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 
+#include "basalt/core/diag.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
@@ -45,6 +46,12 @@ int64_t request_chunk(int64_t tokens, int64_t max_chunk) {
 
 std::pair<int64_t, int64_t> one_card_chunks(int64_t tokens, int64_t cap, bool head_ok, bool auto_fit) {
     constexpr int64_t kHeadChunk = 16384;   // the first chunk of a prompt above the chunk cap
+    // --exp peer_head=N: a first chunk of N tokens, whose n-gram rows are few, so that the rest's are read from the drive
+    // while it computes
+    if (const int64_t h = (int64_t) basalt::core::exp_flag("peer_head", 0); head_ok && h > 0 && cap > h && tokens >= 3 * h) {
+        const int64_t rem = tokens - h, parts = (rem + cap - 1) / cap;
+        return {basalt::prefill::grid_chunk((rem + parts - 1) / parts, cap), h};
+    }
     return basalt::prefill::one_card_chunks(tokens, cap, head_ok && auto_fit, kHeadChunk);
 }
 
