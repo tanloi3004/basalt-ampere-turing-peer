@@ -30,6 +30,10 @@ community table; measured from outside, the 16K prompt runs at 5,993-6,071, 4,92
 | Prompt, 16K | 6,072-6,153 | 5,448-5,453 | 6,260-6,277 |
 | Prompt, 64K | 6,364-6,391 | 5,672-5,688 | 6,417-6,422 |
 
+All of these runs had a limit of 8 CPUs on the container. The 3080 alone depends more on the CPU, so it was measured again with 18
+threads: 238-247 all together, 306-311 structured, 147-155 conversation, 137-138 prose, and the same prompt speeds. That is within the
+noise here. On my own set of 18 prompts the limit cost it 4-6%.
+
 About 93% of the drafts are accepted in the structured test and 60-67% in the other two, which is why it is so much faster.
 
 My own prompts, which gain more or less depending on how much of their work would otherwise fall to the CPU:
