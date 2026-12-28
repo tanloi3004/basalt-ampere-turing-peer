@@ -863,7 +863,7 @@ bool PeerShare::open_sum(int max_tokens, int block_tokens, int k, std::string& e
     q->T = max_tokens;
     q->tb = std::min(block_tokens, max_tokens);
     q->k = k;
-    q->ge = std::max(1, (int) core::exp_flag("peer_ge", 16));
+    q->ge = std::max(1, (int) core::exp_flag("peer_ge", 64));
     const int GE = q->ge;
     q->act_tok = mmq::q8_bytes(1, d.n_embd) - mmq::q8_bytes(0, d.n_embd);
     const size_t tb = (size_t) q->tb, R = tb * (size_t) k, T = (size_t) max_tokens;

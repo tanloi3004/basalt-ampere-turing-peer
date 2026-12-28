@@ -131,8 +131,11 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     auto pp = std::make_unique<PeerPrefill>();
     pp->peer = peer;
     pp->T_max = peer_tokens(m.T_max, peer->device());
-    const int64_t rows = std::min<int64_t>(m.T_max, core::exp_flag("peer_g", 0) > 0 ? (int64_t) core::exp_flag("peer_g", 0) : peer_rows(m.T_max, peer->device()));
-    pp->reduce = pp->T_max > rows && core::exp_flag("peer_reduce", 1) != 0;
+    // the rows of one launch: a peer that sums its rows (below sm_80) takes them in wide launches of like experts
+    const int64_t row_cap = peer_rows(m.T_max, peer->device());
+    const bool sums = pp->T_max > row_cap && core::exp_flag("peer_reduce", 1) != 0;
+    const int64_t rows = sums ? (int64_t) core::exp_flag("peer_g", 9000) : row_cap;
+    pp->reduce = sums;
     pp->partial = rows < pp->T_max && !pp->reduce;
     pp->G = rows;   // one expert never has more rows than the chunk has tokens
     pp->cap_rows = (pp->reduce ? pp->T_max : rows) * K;   // a longer chunk shares the experts that fit; the rest stay on the main card
@@ -143,7 +146,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     std::string e2;
     const bool ok = pp->share->open(prim, pp->dev, share_dims(*m.g, pp->T_max, pp->G, mmq_plan()), e2);
     // --exp peer_tb=N: a chunk's token blocks (0: the chunk whole)
-    const int64_t block = (int64_t) core::exp_flag("peer_tb", 4096);
+    const int64_t block = (int64_t) core::exp_flag("peer_tb", 2048);
     if (ok && pp->reduce && block > 0 && !pp->share->open_sum((int) pp->T_max, (int) block, (int) K, e2)) {
         err = "prefill peer: " + e2;
         return false;
@@ -158,6 +161,10 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
         err = "prefill peer: the peer's buffers do not fit (raise --peer-reserve-mib)";
         return false;
     }
+    if (pp->reduce)
+        basalt::log::info("basalt prefill", "peer GPU %d computes and sums its experts' rows of each prompt chunk up to %lld tokens; "
+                          "%zu MiB left free on it", pp->dev, (long long) pp->T_max, fb >> 20);
+    else
     basalt::log::info("basalt prefill", "peer GPU %d computes up to %lld of its experts' rows of each prompt chunk up to "
                       "%lld tokens, with compact group buffers; %zu MiB left free on it",
                       pp->dev, (long long) rows, (long long) pp->T_max, fb >> 20);
