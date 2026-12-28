@@ -3,7 +3,7 @@
 Experimental. Tested on one PC, with one model and one quantization: Qwen4-35B-A3B UD-Q4_K_M.
 
 > **My 2080 Ti is not stable (28 December 2026).** Two continuous runs ended in an NVIDIA Xid fault after 18-19 minutes. A separate
-> memory test without any Basalt code also caught this card reading wrong data, so the cause appears to be on this card's side. See
+> memory test without any Basalt code also caught this card reading wrong data, so the card itself is the most likely cause. See
 > [Stability](#stability). Do not run the pair unattended until this is settled.
 
 The model does not fit in a 10 GB RTX 3080. Basalt normally keeps the remaining experts in system RAM. Here they live in the
@@ -159,8 +159,17 @@ only fills memory and reads it back under load, then caught the same card return
 (one event so far). The wrong blocks were intact data that belong to another address. The RTX 3080 ran the same test at the same time
 for 9 minutes without an error.
 
-So the fault does not need this engine to happen. What is not separated yet: the card itself (modded to 22 GB), the gpu-unlock 3.0.0
-beta that only this card uses, its power supply, and the eGPU link, which had retried 97 PCIe transfers since boot (the 3080 had none).
+So the fault does not need this engine to happen. The same test was then repeated on the 2080 Ti alone, changing one group of things
+at a time, and it kept failing:
+
+| Setup | Wrong reads |
+|---|---|
+| eGPU dock, own power supply, gpu-unlock | 14 bursts in 20 minutes |
+| same, 1,500 MHz core, 250 W, memory lowered to 6,000 MHz | 3 bursts in 7 minutes, first after 5 |
+| inside the PC at PCIe 3.0 x8, the PC's power supply, gpu-unlock | 5 bursts in 11 minutes |
+| inside the PC, no gpu-unlock (FP16 speed confirmed at the stock level) | first after 5 minutes, 6 large bursts in about 11 minutes, then lasting errors in memory |
+
+That leaves the card itself, a 2080 Ti modded to 22 GB, as the most likely cause.
 
 A card that reads wrong data can also give wrong output without crashing. The speed tables above are from runs that finished, but the
 checks of the output below should be repeated on a healthy card.
