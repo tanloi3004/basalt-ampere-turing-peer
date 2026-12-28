@@ -87,6 +87,7 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
         err = "prefill: waiting for expert routing failed";
         return false;
     }
+    if (MainProf::on()) MainProf::lap(0);
     core::progress_at("reading the prompt (batched): layer", l, p0);
     if (guess_for == l + 1) {   // the guessed rows per expert of the next layer
         m.guess_rows.assign((size_t) m.g->n_expert, 0);

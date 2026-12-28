@@ -21,6 +21,8 @@
 namespace basalt::prefill {
 using namespace detail;
 
+int64_t Prefill::stream_all_min_peer() { return (int64_t) core::exp_flag("peer_smin", (double) kStreamAllMinPeer); }
+
 void Prefill::set_ring_peer(core::PeerExperts* peer) {
     impl_->ring_peer = peer != nullptr && peer->valid() ? peer : nullptr;
 }
@@ -72,7 +74,7 @@ static int64_t peer_rows(int64_t chunk, int dev) {
     int major = 0;
     const bool no_fp4 = fp4_pack() && cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
                         major < 10;
-    return std::min<int64_t>({chunk, no_fp4 ? kPeerNoFp4Rows : kPeerSlowRows, Prefill::kStreamAllMinPeer - 1});
+    return std::min<int64_t>({chunk, no_fp4 ? kPeerNoFp4Rows : kPeerSlowRows, Prefill::stream_all_min_peer() - 1});
 }
 
 // The tokens a routed-only chunk hands the peer. A peer below sm_80 takes the whole chunk (capped where the
@@ -85,7 +87,7 @@ static int64_t peer_tokens(int64_t chunk, int dev) {
     // a failed query is treated as sm_80+: tokens stay equal to rows
     if (!have_cc) (void) cudaGetLastError();
     if (have_cc && major * 10 + minor < 80)
-        return std::min<int64_t>(chunk, Prefill::kStreamAllMinPeer - 1);
+        return std::min<int64_t>(chunk, Prefill::stream_all_min_peer() - 1);
     return peer_rows(chunk, dev);
 }
 

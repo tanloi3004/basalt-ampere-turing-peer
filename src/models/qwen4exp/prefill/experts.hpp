@@ -21,6 +21,13 @@
 namespace basalt::prefill {
 using namespace detail;
 
+// --exp main_prof=1: the main card's part of a shared chunk, each phase waited for (host milliseconds, 40 layers a line)
+struct MainProf {
+    static bool on();
+    static void lap(int i);              // the time since the last lap goes to phase i
+    static void layer(int64_t T, int64_t streamed);
+};
+
 struct Prefill::Run::Chunk::Experts {
     struct Group;
     Experts(Chunk& chunk, int64_t l) : chunk(chunk), l(l) {}

@@ -121,6 +121,8 @@ public:
     /// layer's host sync.  With a second card (kStreamAllMinPeer) the chunks below it keep the peer's share.
     static constexpr int64_t kStreamAllMinDefault = 2048;
     static constexpr int64_t kStreamAllMinPeer = 6144;
+    /// kStreamAllMinPeer, or --exp peer_smin=N: how long a chunk the peer still shares.
+    static int64_t stream_all_min_peer();
     /// One card on a slow link raises the size with the link's time per pass (load/helpers' stream_all_min_for_gbps),
     /// at most this: the largest chunk `auto` reads when experts stream from RAM stays streamed.
     static constexpr int64_t kStreamAllMinCap = 16384;
