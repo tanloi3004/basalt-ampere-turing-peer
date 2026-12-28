@@ -288,7 +288,8 @@ int Engine::init_prompt() {
                                generate::prompt_oom_advice(o.prefill_chunk, !stages.empty(), o.batch, o.vision_in_engine).c_str());
         return 1;
     }
-    if (peer.valid() && o.peer_exclusive) sp.set_ring_peer(&peer);
+    const char* ring_env = std::getenv("BASALT_RING_PEER");   // the peer's slots feed the prompt ring where RAM has no copy
+    if (peer.valid() && (o.peer_exclusive || (ring_env && *ring_env == '1'))) sp.set_ring_peer(&peer);
     if (peer.valid()) {
         if (!sp.set_peer(&peer, err)) {   // the routed-only chunks' rows, up to kPeerSlowRows
             basalt::log::warn("basalt serve", "%s - the prompt path stays on the primary GPU", err.c_str());

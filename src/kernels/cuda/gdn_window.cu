@@ -236,10 +236,16 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
     for (int i = tid; i < 2 * 32 * NJ; i += S) {   // the alpha/beta rows into shared memory
         const int r = i / (32 * NJ), k = i % (32 * NJ);
         const uint4* src = reinterpret_cast<const uint4*>((r ? a.w_beta : a.w_alpha) + (size_t) gh * a.n_embd) + k;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+        sm.wab[r][k] = *src;
+#else
         asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((uint32_t) __cvta_generic_to_shared(&sm.wab[r][k])),
                      "l"(src) : "memory");
+#endif
     }
-    asm volatile("cp.async.commit_group;" ::: "memory");
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
+    asm volatile("cp.async.commit_group;" ::: "memory");   // below sm_80 the rec_sync before the first read is enough
+#endif
     [[maybe_unused]] const float gam = a.gamma[col];   // read by the norm, which a build below sm_90 does not compile
     stamp(a, 1);
     if (a.early_trigger) pdl_launch_dependents();   // the out projection may stage its weights (a no-op below sm_90)
@@ -247,7 +253,9 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
     // predecessor passed its own wait on the hc read), so they are computed while the projections still run
     {
         const float dt = a.dt[gh], sa = a.ssm_a[gh];
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 800
         asm volatile("cp.async.wait_all;" ::: "memory");
+#endif
         rec_sync<SUB>();
         if constexpr (SPLIT) {   // a token per warp
             for (int t = rg; t < T; t += RG) {
@@ -559,11 +567,19 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(co
 
 // a 4-byte cp.async into shared memory (the segment kernels gather their rows with these, all in flight together)
 __device__ __forceinline__ void cp_async4(void* dst, const void* src) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    *static_cast<uint32_t*>(dst) = *static_cast<const uint32_t*>(src);
+#else
     asm volatile("cp.async.ca.shared.global [%0], [%1], 4;" ::"r"((uint32_t) __cvta_generic_to_shared(dst)), "l"(src) : "memory");
+#endif
 }
 __device__ __forceinline__ void cp_async_wait() {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 800
+    __syncthreads();
+#else
     asm volatile("cp.async.commit_group;" ::: "memory");
     asm volatile("cp.async.wait_all;" ::: "memory");
+#endif
 }
 
 // dec_gdn_rec_seg_split's first kernel: every segment's conv1d + SiLU, once per channel, with the q/k L2 norm and

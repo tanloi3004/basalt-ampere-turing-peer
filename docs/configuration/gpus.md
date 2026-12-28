@@ -15,7 +15,8 @@ in `basalt` itself and in `basalt-bench`. The server also supports `gpu-mode poo
 - Cards are numbered as `nvidia-smi` numbers them. The first card listed is the main card; `all` is every visible card in order, so
   GPU 0 is the main card. When `CUDA_VISIBLE_DEVICES` is set, the numbers count within its list.
 - The main card must be Blackwell (sm_120). A later card must be sm_120 too, except a peer card of sm_89 (Ada) in a build with
-  `-DPEER_ADA=ON`, or of sm_86 (Ampere) in one with `-DPEER_AMPERE=ON` ([older peer card](#an-older-peer-card)).
+  `-DPEER_ADA=ON`, of sm_86 or sm_80 (Ampere) in one with `-DPEER_AMPERE=ON`, or of sm_75 (Turing) in one with
+  `-DPEER_TURING=ON` ([older peer card](#an-older-peer-card)).
 - A number past the visible cards or a card listed twice stops the start with an error.
 - **Idle cards:** with `gpu` unset and more cards visible, every model warns once at start (`GPU 1 (RTX 5060 Ti) unused; to use
   more cards set gpu (0,1 or all) and gpu-mode`), in the CLI, the server and the bench. It is a warning, not an error. Naming a
@@ -286,8 +287,9 @@ and the expert tiers across both cards.
 
 ## An older peer card
 
-Two older architectures can be built for the peer's kernels, each beside an sm_120 main card: sm_89 (Ada) with the
-`-DPEER_ADA=ON` build flag and sm_86 or sm_80 (Ampere) with `-DPEER_AMPERE=ON` (both off by default to keep build times down). Without it, or for any other pre-Blackwell card, the card is refused at the start.
+Three older architectures can be built for the peer's kernels, each beside an sm_120 main card: sm_89 (Ada) with the
+`-DPEER_ADA=ON` build flag, sm_86 or sm_80 (Ampere) with `-DPEER_AMPERE=ON` and sm_75 (Turing) with `-DPEER_TURING=ON`
+(all off by default to keep build times down). Without it, or for any other pre-Blackwell card, the card is refused at the start.
 What such a peer does:
 
 - It holds experts and computes their rows with the standard-CUDA kernels (Q8_1/Q2_0, NVFP4 and the GGUF i-quant rows, dp4a

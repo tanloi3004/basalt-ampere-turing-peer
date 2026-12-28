@@ -163,6 +163,11 @@ struct Prefill::Impl {
     std::unique_ptr<PeerPrefill> pp;         // multi-GPU: the peer GPU's expert share (set_peer)
     bool peer_share = true;                  // set_peer_share
     core::PeerExperts* ring_peer = nullptr;  // --peer-exclusive: experts held only there are copied from its memory
+    // Whether a streamed expert is copied from the peer's slot: always in an exclusive tier (no host copy), and with
+    // BASALT_RING_PEER=1 also where the RAM copy leaves it out (--resident-budget-gib), instead of reading the file.
+    bool from_peer(int64_t l, int64_t e) const {
+        return ring_peer && ring_peer->has(l, e) && (ring_peer->exclusive() || !src->pinned((int) l, (int) e));
+    }
     // set_ring_remote: another card's cache, read for the experts without a pinned host copy
     const int32_t* remote_res = nullptr;
     const core::ExpertCache* remote_cache = nullptr;

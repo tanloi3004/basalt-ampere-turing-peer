@@ -25,7 +25,7 @@ const uint8_t* Prefill::Run::Chunk::Experts::Group::other_card(int32_t e) {
     // memory into a staging slot; so is one set_ring_remote's card holds without a pinned host copy.
     // The blob on the other card, or null.
     if (m.host_res && m.cache && m.host_res[(size_t) l * m.g->n_expert + e] >= 0) return nullptr;
-    if (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(l, e))
+    if (m.from_peer(l, e))
         return m.ring_peer->slot_ptr(l, e);
     return remote_blob(l, e);
 }
