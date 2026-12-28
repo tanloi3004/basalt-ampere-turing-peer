@@ -94,8 +94,9 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
         err = "prefill peer: needs the MMQ prompt path";
         return false;
     }
-    // The prompt share's products are the MMQ kernels, which are not built below sm_80: a Turing peer keeps its experts
-    // and its decode rows, and the main card with the RAM path read a prompt chunk's expert rows (upstream PR #4680).
+    // The prompt share's products are the MMQ kernels. A build without the sm_75 image (PEER_TURING off) keeps a Turing
+    // peer's experts and decode rows; the main card with the RAM path read a prompt chunk's expert rows.
+#if !defined(BASALT_PEER_TURING)
     {
         int major = 0, minor = 0;
         const bool have_cc = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, peer->device()) == cudaSuccess &&
@@ -108,6 +109,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
             return true;
         }
     }
+#endif
     auto pp = std::make_unique<PeerPrefill>();
     pp->peer = peer;
     pp->T_max = peer_tokens(m.T_max, peer->device());

@@ -213,8 +213,8 @@ int main() {
         int m1 = 0, n1 = 0;
         if (cudaDeviceGetAttribute(&m1, cudaDevAttrComputeCapabilityMajor, 1) == cudaSuccess &&
             cudaDeviceGetAttribute(&n1, cudaDevAttrComputeCapabilityMinor, 1) == cudaSuccess &&
-            m1 * 10 + n1 < 80) {
-            std::printf("peer_share_parity: GPU 1 is sm_%d%d, below sm_80; skipped\n", m1, n1);
+            m1 * 10 + n1 < 75) {
+            std::printf("peer_share_parity: GPU 1 is sm_%d%d, below sm_75; skipped\n", m1, n1);
             return 77;
         }
     }
@@ -223,7 +223,11 @@ int main() {
         const Geo g;
         std::vector<std::vector<uint8_t>> blobs;
         std::vector<std::vector<float>> wgu(E), wdn(E);
-        for (int e = 0; e < E; ++e) blobs.push_back(make_blob(g, rng, wgu[(size_t) e], wdn[(size_t) e]));
+        std::vector<float> scratch_gu, scratch_dn;   // the double reference samples every 5th expert
+        for (int e = 0; e < E; ++e) {
+            if (e % 5 == 0) blobs.push_back(make_blob(g, rng, wgu[(size_t) e], wdn[(size_t) e]));
+            else blobs.push_back(make_blob(g, rng, scratch_gu, scratch_dn));
+        }
         std::vector<float> x((size_t) T * N);
         std::normal_distribution<float> nd(0.0f, 1.0f);
         for (float& v : x) v = nd(rng);

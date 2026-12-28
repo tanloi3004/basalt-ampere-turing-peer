@@ -717,23 +717,49 @@ bool ExpertTier::open_share(size_t card, std::string& err) {
     // A model that states no prompt chunk has no prompt share: the peer holds and computes experts, and the model's own
     // prompt path reads them the way it reads the rest, so no staging goes on that card.
     if (!s_.share_max_tokens) return true;
-    // EXL3/STQ packs use their own prompt path instead of MMQ PeerShare; skip staging so the peer keeps all VRAM for slots.
-    auto is_exl3_or_stq = [](int t) {
-        return kernels::cpu::exl3_supported(t) || kernels::cpu::stq_pair_supported(t);
+#if !defined(BASALT_PEER_TURING)
+    // The share's products are the MMQ kernels, which a build without the sm_75 image does not build below sm_80: the
+    // card keeps its experts and its decode rows, and a prompt chunk's expert rows stay on the main card and the RAM
+    // path. A query that fails is the same as an unsupported card: opening the share would launch a kernel the card has
+    // no image for. A PEER_TURING build compiles this out: its MMQ kernels carry an sm_75 image.
+    {
+        const int dev0 = peers_[card]->device();
+        int major = 0, minor = 0;
+        const bool have_cc = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev0) == cudaSuccess &&
+                             cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev0) == cudaSuccess;
+        if (!have_cc) (void) cudaGetLastError();
+        if (!have_cc || major * 10 + minor < 80) {
+            if (have_cc)
+                basalt::log::info("basalt prefill",
+                                  "peer GPU %d is sm_%d%d and this build has no sm_75 MMQ image: a prompt chunk's expert rows stay on the main card",
+                                  dev0, major, minor);
+            else
+                basalt::log::info("basalt prefill",
+                                  "peer GPU %d: compute capability unavailable; a prompt chunk's expert rows stay on the main card",
+                                  dev0);
+            return true;
+        }
+    }
+#endif
+    // EXL3/STQ packs use their own prompt path instead of MMQ PeerShare; MXFP8 runs on the main card (its kernel is not
+    // in the peer compile lists and needs 70656 B of shared memory, past a Turing block's 65536). Skip staging for both,
+    // so the peer keeps all VRAM for slots.
+    auto no_share = [](int t) {
+        return kernels::cpu::exl3_supported(t) || kernels::cpu::stq_pair_supported(t) || t == prefill::mmq::kMxfp8;
     };
     const auto& lay = kernels::cpu::expert_layout();
     for (int l = 0; l < n_layers_; ++l) {
         const ExpertTierSpec::Layer& el = s_.layers[(size_t) l];
-        if (is_exl3_or_stq(el.gu_type) || is_exl3_or_stq(el.d_type)) return true;
+        if (no_share(el.gu_type) || no_share(el.d_type)) return true;
         for (int t : el.expert_gu_type)
-            if (is_exl3_or_stq(t)) return true;
+            if (no_share(t)) return true;
         for (int t : el.expert_d_type)
-            if (is_exl3_or_stq(t)) return true;
+            if (no_share(t)) return true;
         if (!lay.expert_bytes.empty() && lay.n_layers == n_layers_ && lay.has_per_expert(l)) {
             for (int t : lay.expert_gu_type[(size_t) l])
-                if (is_exl3_or_stq(t)) return true;
+                if (no_share(t)) return true;
             for (int t : lay.expert_d_type[(size_t) l])
-                if (is_exl3_or_stq(t)) return true;
+                if (no_share(t)) return true;
         }
     }
     prefill::PeerShare::Dims d;
@@ -748,23 +774,6 @@ bool ExpertTier::open_share(size_t card, std::string& err) {
     cudaGetDevice(&main_dev);
     // the share runs on the card that holds the block's homes: start_peer hands it device pointers into that card's slots
     const int dev = peers_[card]->device();
-    // the share's products are the MMQ kernels, which are not built below sm_80: the card keeps its experts and its
-    // decode rows, and a prompt chunk's expert rows stay on the main card and the RAM path. A query that fails is the
-    // same as an unsupported card: opening the share would launch a kernel the card has no image for.
-    int major = 0, minor = 0;
-    const bool have_cc = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
-                         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess;
-    if (!have_cc) (void) cudaGetLastError();
-    if (!have_cc || major * 10 + minor < 80) {
-        if (have_cc)
-            basalt::log::info("basalt prefill", "peer GPU %d is sm_%d%d: a prompt chunk's expert rows stay on the main card",
-                              dev, major, minor);
-        else
-            basalt::log::info("basalt prefill",
-                              "peer GPU %d: compute capability unavailable; a prompt chunk's expert rows stay on the main card",
-                              dev);
-        return true;
-    }
     auto share = std::make_unique<prefill::PeerShare>();
     if (!share->open(main_dev, dev, d, err)) return false;
     shares_.push_back(std::move(share));
