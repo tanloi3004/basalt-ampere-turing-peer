@@ -132,11 +132,13 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
         m.off[(size_t) m.g->n_expert] = r;
     }
     std::vector<int32_t> fill(m.off.begin(), m.off.end() - 1);
+    if (rows_peer > 0) pair_h.resize((size_t) (T * K));
     for (int64_t i = 0; i < T * K; ++i) {
         const int32_t e = ids_h[(size_t) i];
         const int32_t p = fill[(size_t) e]++;
         slot_h[(size_t) i] = p;
         src_h[(size_t) p] = (int32_t) (i / K);
+        if (rows_peer > 0) pair_h[(size_t) p] = (int32_t) i;
     }
     if (grp_mapped) {
         copy_i32(m.slot_dev, m.grp_dev + m.grp_tk, T * K, m.cs);

@@ -118,6 +118,8 @@ struct Prefill::Run::Chunk::Experts {
     // (expert_mx8.cpp); the streamed walk's layers grouped on the GPU with no host sync, like the flat NVFP4 path
     const bool mx8_l = mmq_plan().mx8_any && mmq_plan().mx8[(size_t) l];
     const bool mx8_flat_l = mx8_l && stream_all && !ppc && fused::built();
+    const float* peer_acc = nullptr;      // multi-GPU: the peer's weighted sum [T, N] of its rows, in place of the rows
+    int32_t peer_lo = 0, peer_hi = 0;     // the row block those experts have in the slot table
     bool peer_now = false;                // multi-GPU: the peer computed rows of this layer (MMQ path only)
     // CPU results form the last rows_cpu rows of Dm.
     std::vector<char> on_cpu;
@@ -229,6 +231,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     std::vector<char> on_peer;
     int64_t rows_local = T * K, rows_peer = 0;
     std::vector<int32_t> order, order_peer;
+    std::vector<int32_t> pair_h;          // the (token, k) index of each row, for the peer's weighted sum
     // a gate/up slot (gate rows, then up rows) and the gate's bytes in it; mmq_gub - mmq_gb or less are the up's
     const size_t mmq_gub = use_mmq ? mmq::gu_slot_bytes(mmq_gt, mmq_ut, FF, N) : 0;
     const size_t mmq_gb = use_mmq ? mmq::matrix_bytes(mmq_gt, FF, N) : 0, mmq_ub = use_mmq ? mmq::matrix_bytes(mmq_ut, FF, N) : 0;

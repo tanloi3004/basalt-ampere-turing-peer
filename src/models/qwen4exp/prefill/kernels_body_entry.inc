@@ -246,6 +246,11 @@ void moe_combine(const float* Dm, const int32_t* slot, const float* w, const uin
     }
     check("moe_combine");
 }
+void moe_combine_acc(const float* Dm, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg,
+                     const float* acc, int32_t lo, int32_t hi, uint16_t* bo, int64_t T, int64_t k, void* stream) {
+    moe_combine_acc_kernel<<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, acc, lo, hi, bo, T, (int) k);
+    check("moe_combine_acc");
+}
 void moe_combine16(const uint16_t* Dm, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,
                    int64_t T, int64_t k, void* stream) {
     switch (k) {

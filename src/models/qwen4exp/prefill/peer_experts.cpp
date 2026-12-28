@@ -35,6 +35,7 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
         x.blob = P.peer->slot_ptr(l, e);
         x.on_peer = true;
         x.tok = src_h + m.off[(size_t) e];
+        x.pair = pair_h.data() + m.off[(size_t) e];
         x.n = (int) c;
         x.group = j == 0 || j - g0 == (size_t) MMQ_GROUP || gr + c > P.G;
         if (x.group) {
@@ -68,7 +69,20 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
         const float* sc = native && tail ? grp_scales((uint8_t*) lv.stage + down_at) + 4 * lv.q0 : nullptr;
         mmq::swiglu(gu, h, lv.rows, FF, !native, stream, sc, lv.bounds, lv.n, form);
     };
-    return P.share->run(L, m.mixed32(T, m.cs), (int) T, ex, m.Dm + (size_t) rows_local * N, m.cs, err);
+    // more rows than tokens: the peer sums its weighted rows and sends [T, N] once, into the block the rows had
+    float* const dst = m.Dm + (size_t) rows_local * N;
+    PeerShare::Reduce red;
+    red.w_main = m.w;
+    red.w_count = T * K;
+    red.acc_dst = dst;
+    const bool want = P.reduce;
+    if (!P.share->run(L, m.mixed32(T, m.cs), (int) T, ex, dst, m.cs, err, want ? &red : nullptr)) return false;
+    if (red.active) {
+        experts.peer_acc = dst;
+        experts.peer_lo = (int32_t) rows_local;
+        experts.peer_hi = (int32_t) (rows_local + rows_peer);
+    }
+    return true;
 }
 
 }  // namespace basalt::prefill

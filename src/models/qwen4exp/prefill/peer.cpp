@@ -1,5 +1,6 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/ram_load.hpp"
+#include "basalt/core/diag.hpp"
 #include "state.hpp"
 #include "layout.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
@@ -129,9 +130,10 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     pp->peer = peer;
     pp->T_max = peer_tokens(m.T_max, peer->device());
     const int64_t rows = peer_rows(m.T_max, peer->device());
-    pp->partial = rows < pp->T_max;
+    pp->reduce = pp->T_max > rows && core::exp_flag("peer_reduce", 1) != 0;
+    pp->partial = rows < pp->T_max && !pp->reduce;
     pp->G = rows;   // one expert never has more rows than the chunk has tokens
-    pp->cap_rows = rows * K;   // a longer chunk shares the experts that fit; the rest stay on the main card
+    pp->cap_rows = (pp->reduce ? pp->T_max : rows) * K;   // a longer chunk shares the experts that fit; the rest stay on the main card
     int prim = 0;
     cudaGetDevice(&prim);
     pp->dev = peer->device();

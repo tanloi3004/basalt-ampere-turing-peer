@@ -139,6 +139,24 @@ __global__ void moe_combine_dyn_kernel(const float* __restrict__ Dm, const int32
     bo[i] = bf(s + bfv(shared[i]) * sigm(sg[t]));
 }
 
+// moe_combine_dyn_kernel where a second card summed its own experts' weighted rows: `acc` [T, N] is that sum, and the picks
+// whose slot lies in [lo, hi) are the ones it holds
+__global__ void moe_combine_acc_kernel(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
+                                       const float* __restrict__ w, const uint16_t* __restrict__ shared,
+                                       const float* __restrict__ sg, const float* __restrict__ acc, int32_t lo, int32_t hi,
+                                       uint16_t* __restrict__ bo, int64_t T, int k) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= T * N) return;
+    const int64_t t = i / N, d = i % N;
+    float s = acc[i];
+    for (int j = 0; j < k; ++j) {
+        const int32_t q = slot[t * k + j];
+        if (q >= lo && q < hi) continue;
+        s = fmaf(w[t * k + j], Dm[(int64_t) q * N + d], s);
+    }
+    bo[i] = bf(s + bfv(shared[i]) * sigm(sg[t]));
+}
+
 // moe_combine_kernel over BF16 slot rows
 template <int KT>
 __global__ void moe_combine16_kernel(const uint16_t* __restrict__ Dm, const int32_t* __restrict__ slot,

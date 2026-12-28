@@ -118,6 +118,9 @@ void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int
 void moe_combine(const float* D, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,
                  int64_t T, int64_t k, void* stream);
 /// bo[t, :] = routed[t, :] + shared[t, :] * sigmoid(sg[t]): the routed sum the fused down product accumulated
+/// moe_combine where the picks with a slot in [lo, hi) are already summed, weighted, in `acc` [T][N]
+void moe_combine_acc(const float* D, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg,
+                     const float* acc, int32_t lo, int32_t hi, uint16_t* bo, int64_t T, int64_t k, void* stream);
 /// moe_combine over BF16 slot rows D16 (k 8 or 10)
 void moe_combine16(const uint16_t* D16, const int32_t* slot, const float* w, const uint16_t* shared, const float* sg, uint16_t* bo,
                    int64_t T, int64_t k, void* stream);

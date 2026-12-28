@@ -34,6 +34,8 @@ struct PeerPrefill {
     int64_t cap_rows = 0, T_max = 0;
     // the chunk can have more rows than the peer's cap, so some of its experts' rows stay on the main card
     bool partial = false;
+    // a peer below sm_80 sums its weighted rows and sends the sum (--exp peer_reduce=0: every row)
+    bool reduce = false;
     // a group = up to MMQ_GROUP experts and at most G rows, one launch
     int64_t G = 0;
     std::unique_ptr<PeerShare> share;
