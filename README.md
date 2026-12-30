@@ -16,7 +16,10 @@ tested on one PC, and **not stable on my 2080 Ti yet**: continuous runs end in a
 GPU fault after 18-19 minutes, and a separate memory test points to the card or its setup. It builds on [jesdga95/basalt](https://github.com/jesdga95/basalt), the Ada and Ampere ports, and jackhax's Turing
 branches. MIT licensed, like the original.
 
-The rest of this page is the original README of Basalt-Ampere v0.9.0-ampere.6.
+The rest of this page is the original README of Basalt-Ampere v0.9.0-ampere.6. The repository it came from,
+whiteh4cker-tr/Basalt-Ampere, is no longer online. The active Basalt-Ampere is
+[dunkman/Basalt-Ampere](https://github.com/dunkman/Basalt-Ampere), with ready Linux and Windows builds; the issue and release
+links below point there. I have not tested its newer versions. For a single RTX 30 card, start there.
 
 ---
 
@@ -28,7 +31,7 @@ Thanks to **Sudoeste** for suggesting publishing standalone `sm_86` as its own f
 
 <p align="center"><img src="docs/img/frontend.gif" alt="The Basalt web UI while a reply streams" width="720"></p>
 
-Ampere (`sm_86`) issues and benchmarks: [whiteh4cker-tr/Basalt-Ampere Issues](https://github.com/whiteh4cker-tr/Basalt-Ampere/issues). Ada (`sm_89`) fork: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). Upstream project: [basalt.jgulfo.com](https://basalt.jgulfo.com) and [Discord](https://discord.gg/HMakYWw9G6).
+Ampere (`sm_86`) issues and benchmarks: [dunkman/Basalt-Ampere Issues](https://github.com/dunkman/Basalt-Ampere/issues). Ada (`sm_89`) fork: [KurrynDev13/Basalt-Ada](https://github.com/KurrynDev13/Basalt-Ada). Upstream project: [basalt.jgulfo.com](https://basalt.jgulfo.com) and [Discord](https://discord.gg/HMakYWw9G6).
 
 ## RTX 3090 (24 GB, `sm_86`) Benchmarks: `llama.cpp` vs. Basalt-Ampere
 
@@ -66,7 +69,7 @@ Measured standalone on a single NVIDIA RTX 3090 (24 GB) running **Qwen4-35B-A3B*
 ## Quick start (Ampere `sm_86`)
 
 ```sh
-git clone https://github.com/whiteh4cker-tr/Basalt-Ampere && cd Basalt-Ampere
+git clone https://github.com/tanloi3004/basalt-ampere-turing-peer && cd basalt-ampere-turing-peer
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=86 -DBASALT_MODELS=all
 cmake --build build                     # bin/basalt, bin/basalt-bench, bin/basalt-device, bin/basalt-vision
                                         # Windows: from an x64 VS 2022+ Developer prompt ([platforms](docs/platforms.md#building-on-windows))
@@ -93,7 +96,7 @@ The server listens on `127.0.0.1`. Every setting: [configuration](docs/configura
 
 ## Release archive (Linux x64)
 
-Download `basalt-v0.9.0-ampere.6-linux-x64.tar.gz` from [Releases](https://github.com/whiteh4cker-tr/Basalt-Ampere/releases), unpack it, and make its Python environment:
+The v0.9.0-ampere.6 archive went away with its repository; newer archives are on [dunkman/Basalt-Ampere Releases](https://github.com/dunkman/Basalt-Ampere/releases) and may need different steps. For a copy of the old one, unpack it and make its Python environment:
 
 ```sh
 tar xzf basalt-v0.9.0-ampere.6-linux-x64.tar.gz
